@@ -16,6 +16,9 @@ Hardened Firefox for the archminimal Arch Linux ARM (aarch64) VM. Decisions: `do
 - `schema/policies-schema-<version>.json`: Firefox's policy schema, copied from the source tree at the
   release tag (`browser/components/enterprisepolicies/schemas/policies-schema.json`); lint reads it.
 - `bin/lint-policies`: schema check (unknown policies or keys, types, enum values).
+- `autoconfig/`: JIT and WebAssembly locked off (ADR 0003), installed into `$(FIREFOX_DIR)` (default
+  `/usr/lib/firefox`); `bin/lint-autoconfig` allows only `lockPref("javascript.options.*", false)` there;
+  `test/jit-probe` asks a real Firefox over Marionette.
 - `check.sh`: policy and sandbox installed, identical, root-owned; `firefox` resolves to the wrapper.
 - `sandbox/`: the strict sandbox (ADR 0002). `archminimal-browser` (→ `/usr/local/bin/firefox`) starts
   the browsers' private D-Bus (`bus.conf`) and pasta; `inside` loads `net.nft`, then `wl-sandbox-socket` gets a security-context
@@ -36,7 +39,8 @@ Hardened Firefox for the archminimal Arch Linux ARM (aarch64) VM. Decisions: `do
   when the legacy one has no `firefox/`; bind only one and the profile silently lives in the tmpfs.
 - Inside the sandbox `PATH` is `/usr/bin` and `/etc` is a short list: a tool that is a symlink into
   `/etc` (Debian's `awk`) is missing there.
-- Never edit a Firefox profile (`prefs.js`, `user.js`): everything goes through the locked policy (ADR 0001).
+- Never edit a Firefox profile (`prefs.js`, `user.js`): everything goes through the locked policy (ADR 0001),
+  or autoconfig for what the policy can't set (ADR 0003: its `Preferences` allow-list has no `javascript.`).
 - A new policy must pass `make lint`; when Arch ships a new Firefox major, refresh the schema copy and
   `SCHEMA` in the Makefile, then lint again.
 - Changes go through `github-flow` (squash only). The repo is private on the free plan, so `main` has no

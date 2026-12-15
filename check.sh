@@ -27,6 +27,17 @@ done
 dist=/usr/lib/firefox/distribution/policies.json
 if [ -e "$dist" ]; then fail "$dist exists and overrides $installed"; else ok "no $dist"; fi
 
+# JavaScript without the JIT (ADR 0003): autoconfig in Firefox's own folder.
+ff=${FIREFOX_DIR:-/usr/lib/firefox}
+for pair in "autoconfig/archminimal-autoconfig.js:$ff/defaults/pref/archminimal-autoconfig.js" \
+	"autoconfig/archminimal.cfg:$ff/archminimal.cfg"; do
+	src=${pair%%:*} dst=${pair#*:}
+	if ! cmp -s "$src" "$dst"; then fail "$dst missing or differs (sudo make install)"; continue; fi
+	read -r owner mode < <(stat -c '%U:%G %a' "$dst")
+	if [ "$owner" = root:root ] && [ $((8#$mode & 8#022)) -eq 0 ]; then ok "$dst matches the repo, $owner $mode"
+	else fail "$dst is $owner $mode (want root:root, not group/other writable)"; fi
+done
+
 # Sandbox (ADR 0002).
 lib=/usr/local/lib/archminimal-browser
 wrapper=/usr/local/bin/firefox

@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Ask a real Firefox whether ADR 0003 took effect: python3 -I jit-probe FIREFOX_BINARY
+
+Starts Firefox headless with Marionette (its built-in remote protocol) on a throwaway
+profile, then checks in the browser itself that each JIT pref is false and locked,
+and that a page sees no WebAssembly. Exit 1 on any miss. Test only: run unsandboxed.
+"""
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+PREFS = ["javascript.options.ion", "javascript.options.baselinejit", "javascript.options.native_regexp",
+         "javascript.options.asmjs", "javascript.options.wasm"]
+
+
+class Marionette:
+    def __init__(self, port):
+        for _ in range(120):
+            try:
+                self.s = socket.create_connection(("127.0.0.1", port), timeout=30)
+                break
+            except OSError:
+                time.sleep(0.5)
+        else:
+            sys.exit("jit-probe: Marionette did not come up")
+        self.f = self.s.makefile("rb")
+        self.n = 0
+        self.read()  # handshake
+
+    def read(self):
+        size = b""
+        while (c := self.f.read(1)) != b":":
+            size += c
+        return json.loads(self.f.read(int(size)))
+
+    def call(self, name, params=None):
+        self.n += 1
+        body = json.dumps([0, self.n, name, params or {}]).encode()
+        self.s.sendall(str(len(body)).encode() + b":" + body)
+        _, _, error, result = self.read()
+        if error:
+            sys.exit(f"jit-probe: {name}: {error}")
+        return result.get("value") if isinstance(result, dict) else result
+
+
+def main(binary):
+    profile = tempfile.mkdtemp(prefix="jit-probe-")
+    ff = subprocess.Popen([binary, "--headless", "--marionette", "-remote-allow-system-access",
+                           "--profile", profile, "--no-remote"],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={**os.environ, "MOZ_HEADLESS": "1"})
+    fails = 0
+    try:
+        m = Marionette(2828)
+        m.call("WebDriver:NewSession", {"capabilities": {}})
+        m.call("Marionette:SetContext", {"value": "chrome"})
+        got = m.call("WebDriver:ExecuteScript", {"args": [PREFS], "script":
+                     "return arguments[0].map(p => [p, Services.prefs.getBoolPref(p, true), Services.prefs.prefIsLocked(p)]);"})
+        for pref, value, locked in got:
+            good = value is False and locked is True
+            fails += not good
+            print(f"  {'ok  ' if good else 'FAIL'}  {pref} = {value}, {'locked' if locked else 'NOT locked'}")
+        m.call("Marionette:SetContext", {"value": "content"})
+        m.call("WebDriver:Navigate", {"url": "data:text/html,<p>probe</p>"})
+        wasm = m.call("WebDriver:ExecuteScript", {"script": "return typeof WebAssembly;", "args": []})
+        good = wasm == "undefined"
+        fails += not good
+        print(f"  {'ok  ' if good else 'FAIL'}  a page sees typeof WebAssembly = {wasm}")
+        m.call("WebDriver:DeleteSession")
+    finally:
+        ff.terminate()
+        ff.wait(30)
+    print(f"jit-probe: {'ok' if not fails else f'{fails} FAIL'}")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1]))

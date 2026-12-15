@@ -1,7 +1,7 @@
 # archminimal-browser — run `make help`.
 #
 # Hardened Firefox: the signed Arch package, one root-owned, locked policy file (ADR 0001)
-# and a strict sandbox around all of it (ADR 0002). Nothing in your Firefox profile is touched.
+# a strict sandbox around all of it (ADR 0002), and JavaScript without the JIT (ADR 0003). Nothing in your Firefox profile is touched.
 #
 #   make deps            # firefox and the sandbox tools, from the official repos
 #   sudo make install    # policy, sandbox, `firefox` → the sandboxed wrapper
@@ -16,10 +16,11 @@ POLICY_DIR    := /etc/firefox/policies
 POLICY        := /etc/firefox/policies/policies.json
 SCHEMA        := schema/policies-schema-162.json
 LIB           := /usr/local/lib/archminimal-browser
+FIREFOX_DIR   ?= /usr/lib/firefox
 WRAPPER       := /usr/local/bin/firefox
 DESKTOP       := /usr/local/share/applications/firefox.desktop
 SCRIPTS       := check.sh sandbox/archminimal-browser sandbox/inside sandbox/selftest test/run.sh
-PYTHON        := bin/lint-policies sandbox/wl-sandbox-socket sandbox/gen-seccomp sandbox/gen-wayland-bindings
+PYTHON        := bin/lint-policies bin/lint-autoconfig test/jit-probe sandbox/wl-sandbox-socket sandbox/gen-seccomp sandbox/gen-wayland-bindings
 
 .PHONY: help deps install uninstall check lint test-container
 
@@ -38,6 +39,8 @@ install: lint ## Install policy and sandbox (root)
 	$(need_root)
 	install -d -o root -g root -m 0755 /etc/firefox $(POLICY_DIR)
 	install -o root -g root -m 0644 $(POLICY_SRC) $(POLICY)
+	install -o root -g root -m 0644 autoconfig/archminimal-autoconfig.js $(FIREFOX_DIR)/defaults/pref/
+	install -o root -g root -m 0644 autoconfig/archminimal.cfg $(FIREFOX_DIR)/
 	install -d -o root -g root -m 0755 $(LIB) $(dir $(DESKTOP))
 	install -o root -g root -m 0755 sandbox/inside sandbox/selftest sandbox/wl-sandbox-socket $(LIB)/
 	install -o root -g root -m 0644 sandbox/net.nft sandbox/bus.conf $(LIB)/
@@ -47,21 +50,23 @@ install: lint ## Install policy and sandbox (root)
 	install -o root -g root -m 0755 sandbox/archminimal-browser $(WRAPPER)
 	sed 's|^Exec=[^ ]*firefox|Exec=$(WRAPPER)|' /usr/share/applications/firefox.desktop > $(DESKTOP)
 	chmod 0644 $(DESKTOP)
-	@./check.sh
+	@FIREFOX_DIR=$(FIREFOX_DIR) ./check.sh
 	@echo "Restart Firefox (quit it fully first), then: about:policies all Active; firefox --selftest all ok."
 
 uninstall: ## Remove policy and sandbox (root)
 	$(need_root)
 	rm -f /etc/firefox/policies/policies.json /usr/local/bin/firefox /usr/local/share/applications/firefox.desktop
 	rm -rf /usr/local/lib/archminimal-browser
+	rm -f $(FIREFOX_DIR)/defaults/pref/archminimal-autoconfig.js $(FIREFOX_DIR)/archminimal.cfg
 	-rmdir /etc/firefox/policies /etc/firefox 2>/dev/null
 	@echo "Removed. \`firefox\` is plain /usr/bin/firefox again, with its defaults, from the next start."
 
-check: ## Verify the installed policy and sandbox, run the selftest
-	@./check.sh
+check: ## Verify the installed policy, JIT lock and sandbox, run the selftest
+	@FIREFOX_DIR=$(FIREFOX_DIR) ./check.sh
 
 lint: ## Policy against Firefox's schema, shellcheck, Python syntax
 	@python3 -I bin/lint-policies $(POLICY_SRC) $(SCHEMA)
+	@python3 -I bin/lint-autoconfig autoconfig/archminimal-autoconfig.js autoconfig/archminimal.cfg
 	@for f in $(SCRIPTS); do bash -n "$$f" || exit 1; done && echo "bash -n: ok"
 	@if command -v shellcheck >/dev/null; then shellcheck $(SCRIPTS) && echo "shellcheck: ok"; else echo "shellcheck: not installed, skipped"; fi
 	@python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' $(PYTHON) && echo "python syntax: ok"

@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Check the autoconfig files (ADR 0003): usage: lint-autoconfig AUTOCONFIG.js ARCHMINIMAL.cfg
+
+The .cfg runs as JavaScript in Firefox; it may hold only comments and
+lockPref("javascript.options.<name>", false); lines, so nothing else can slip in.
+The .js may hold only the three general.config prefs that load it, sandboxed.
+"""
+import re
+import sys
+
+JS = {
+    'pref("general.config.filename", "archminimal.cfg");',
+    'pref("general.config.obscure_value", 0);',
+    'pref("general.config.sandbox_enabled", true);',
+}
+CFG = re.compile(r'lockPref\("javascript\.options\.[a-z_]+", false\);')
+
+
+def lines(path):
+    return [(n, l.strip()) for n, l in enumerate(open(path), 1) if l.strip() and not l.strip().startswith("//")]
+
+
+def main(js, cfg):
+    errors = []
+    if not open(cfg).readline().startswith("//"):
+        errors.append(f"{cfg}:1: Firefox skips the first line of the .cfg: it must be a comment")
+    got = lines(js)
+    errors += [f"{js}:{n}: not allowed: {l}" for n, l in got if l not in JS]
+    if {l for _, l in got} != JS:
+        errors.append(f"{js}: must set exactly {sorted(JS)}")
+    prefs = lines(cfg)
+    errors += [f"{cfg}:{n}: not allowed: {l}" for n, l in prefs if not CFG.fullmatch(l)]
+    if not prefs:
+        errors.append(f"{cfg}: no lockPref lines")
+    for e in errors:
+        print(e)
+    print(f"autoconfig: {'FAIL' if errors else 'ok'} ({len(prefs)} locked prefs)")
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(*sys.argv[1:3]))
