@@ -1,0 +1,57 @@
+# 0001. Hardened Firefox: the signed Arch package plus root-owned, locked policies
+
+- Status: Accepted
+- Date: 2026-12-16
+
+Decides where Firefox comes from and how it is hardened: the official Arch Linux ARM package, configured
+only through one root-owned enterprise policy file, at the "balanced" level (most sites keep working).
+
+## Technical details
+- **Problem**: Firefox runs with its defaults (telemetry, studies, Pocket, its own DNS over HTTPS, a password
+  manager, third-party cookies partitioned but kept, history and cookies kept forever). Any process running
+  as the user can rewrite the profile's `prefs.js` / `user.js`, so per-profile hardening can be undone
+  silently.
+- **Facts it rests on**: the VM is Arch Linux ARM, aarch64; `extra` has `firefox` 162 (signed, verified by
+  pacman, updated with `-Syu`); `archminimal-hypr` opens `firefox` on `Super + B`; `archminimal-security`
+  keeps user namespaces on for Firefox's content sandbox and sends all DNS over TLS.
+- **Install**: `pacman -S --needed firefox`. Nothing from the AUR, Flathub or Mozilla's tarball.
+- **Configuration**: one file, `etc/firefox/policies/policies.json` in the repo, installed root:root 0644 to
+  `/etc/firefox/policies/policies.json` (Firefox on Linux reads it there; no profile file is touched).
+  Locked where the policy allows it, so neither the user nor an app can turn it off in the profile.
+  Balanced level:
+  - no telemetry, studies, Pocket, sponsored home content or "what's new" messages
+    (`DisableTelemetry`, `DisableFirefoxStudies`, `DisablePocket`, `FirefoxHome`, `UserMessaging`)
+  - `HttpsOnlyMode: force_enabled`; `DNSOverHTTPS` off and locked (the system's DNS over TLS applies)
+  - `EnableTrackingProtection` strict and locked (trackers, cryptominers, fingerprinters, email trackers);
+    `Cookies.Behavior: reject-tracker-and-partition-foreign`, locked
+  - `SanitizeOnShutdown`: cookies, site data, cache, sessions, form data cleared on close; history kept;
+    sites you allow (`about:preferences` → cookie exceptions) keep their cookies (logins survive)
+  - no password manager, form history or address/card autofill (`PasswordManagerEnabled`,
+    `OfferToSaveLogins`, `DisableFormHistory`, `AutofillAddressEnabled`, `AutofillCreditCardEnabled`);
+    passwords belong in a password manager. Already saved logins are not deleted, only hidden
+  - WebRTC exposes no local IP (`media.peerconnection.ice.default_address_only`, `…no_host`), no
+    speculative connections or prefetch (`NetworkPrediction`), no search suggestions
+  - camera, microphone, location and notifications: nothing allowed in advance, asked per site
+    (Firefox's default, left as is; pairs with ADR 0012 in archminimal-hypr)
+  - extensions: everything blocked except **uBlock Origin**, force-installed from addons.mozilla.org
+    (signed by Mozilla) through `ExtensionSettings`; adding another one means a line in the policy
+  - Safe Browsing stays on (it protects against malware and phishing; lookups are hashed)
+- **Repo**: `Makefile` with `deps` (`pacman`), `install` (sudo: copies the policy), `uninstall`,
+  `check` (policy installed, identical and root-owned, firefox present, no
+  `/usr/lib/firefox/distribution/policies.json` overriding it), `lint` (the policy against a copy of
+  Firefox's own policy schema for the shipped release, `schema/policies-schema-162.json`, taken from
+  the source tree at `FIREFOX_162_0_RELEASE`: unknown policies or keys, wrong types, values outside an
+  enum; runs without Firefox, so on the Mac and in CI). `install` never edits a profile.
+- **Verify on the VM**: `about:policies` lists every policy as active with no errors; HTTPS-only, strict
+  tracking protection and uBlock Origin show as managed; a site in the cookie exceptions stays logged in
+  after a restart, others don't.
+- **Consequences**: + one auditable file, root-owned, survives profile resets, updates come signed through
+  pacman; − some sites need a cookie exception to keep you logged in; a site without HTTPS needs a
+  one-time exception; new Firefox versions can rename or add policies (`about:policies` shows errors).
+
+## Technologies and alternatives
+- Involved: Firefox 162 (Arch Linux ARM `extra`), Mozilla enterprise policies (policy-templates), uBlock Origin.
+- Alternatives: arkenfox `user.js` in the profile: more knobs, but per profile and writable by any user
+  process; LibreWolf / Mullvad Browser: not in the Arch repos for aarch64 (Flathub, vendor download);
+  Chromium: rejected by the owner (2026-12-16) in favour of Firefox; strict level (fingerprinting resistance,
+  no WebGL): rejected by the owner for breaking too many sites.

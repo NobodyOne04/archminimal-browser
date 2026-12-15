@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Check policies.json against the Firefox policy schema kept in schema/.
+
+Catches what Firefox would only show in about:policies: unknown policy names,
+unknown sub-keys, wrong types, values outside an enum. Not a full JSON Schema
+validator: only the keywords that schema uses for these checks.
+"""
+import json
+import re
+import sys
+
+TYPES = {"boolean": bool, "string": str, "number": (int, float), "integer": int,
+         "object": dict, "array": list, "null": type(None)}
+
+
+def check(value, rule, path, defs, errors):
+    if "$ref" in rule:
+        rule = {**defs[rule["$ref"].rsplit("/", 1)[1]], **{k: v for k, v in rule.items() if k != "$ref"}}
+    want = rule.get("type")
+    if want:
+        kinds = want if isinstance(want, list) else [want]
+        # bool is an int in Python: don't let true pass as a number
+        if not any(isinstance(value, TYPES[k]) and not (k in ("number", "integer") and isinstance(value, bool))
+                   for k in kinds if k in TYPES):
+            errors.append(f"{path}: expected {'/'.join(kinds)}, got {json.dumps(value)}")
+            return
+    consts = [o["const"] for o in rule.get("oneOf", []) if "const" in o] or rule.get("enum")
+    if consts and value not in consts:
+        errors.append(f"{path}: {json.dumps(value)} is not one of {consts}")
+    if isinstance(value, dict) and ("properties" in rule or "patternProperties" in rule):
+        props, patterns = rule.get("properties", {}), rule.get("patternProperties", {})
+        for key, sub in value.items():
+            if key in props:
+                check(sub, props[key], f"{path}.{key}", defs, errors)
+                continue
+            match = next((r for p, r in patterns.items() if re.search(p, key)), None)
+            if match is None:
+                errors.append(f"{path}: unknown key {key!r}")
+            else:
+                check(sub, match, f"{path}.{key}", defs, errors)
+    if isinstance(value, list) and "items" in rule:
+        for i, item in enumerate(value):
+            check(item, rule["items"], f"{path}[{i}]", defs, errors)
+
+
+def main(policy_file, schema_file):
+    schema = json.load(open(schema_file))
+    doc = json.load(open(policy_file))
+    errors = []
+    if set(doc) != {"policies"}:
+        errors.append(f"top level must be exactly {{\"policies\": ...}}, got {sorted(doc)}")
+    check(doc.get("policies", {}), schema, "policies", schema.get("definitions", {}), errors)
+    for e in errors:
+        print(f"{policy_file}: {e}")
+    print(f"{policy_file}: {'FAIL' if errors else 'ok'} ({len(doc.get('policies', {}))} policies)")
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(*sys.argv[1:3]))
