@@ -5,9 +5,16 @@ set -euo pipefail
 lib=$(dirname "$(readlink -f "$0")")
 die() { echo "archminimal-browser: $*" >&2; exit 1; }
 
+# pasta copied the host's addresses: its own subnets are the LAN even when they are public
+# addresses, which the fixed ranges in net.nft would miss.
+mapfile -t subnets < <(ip -4 -o addr show scope global | while read -r _ _ _ cidr _; do echo "$cidr"; done |
+	python3 -I -c 'import ipaddress, sys; [print(ipaddress.ip_interface(l.strip()).network) for l in sys.stdin if l.strip()]')
 if ! nft -f "$lib/net.nft" || ! nft list table inet archminimal_browser >/dev/null; then
 	die "the network rules did not load; not starting"
 fi
+for s in "${subnets[@]}"; do
+	nft add element inet archminimal_browser local4 "{ $s }" || die "could not block the local subnet $s; not starting"
+done
 
 run=$XDG_RUNTIME_DIR
 a=(
@@ -17,8 +24,11 @@ a=(
 	--setenv XDG_RUNTIME_DIR "$run" --setenv WAYLAND_DISPLAY wayland-0 --setenv MOZ_ENABLE_WAYLAND 1
 	--ro-bind /usr /usr --proc /proc --dev /dev --tmpfs /tmp --tmpfs /run
 	--dir "$run" --chmod 0700 "$run" --bind "$ARCHMINIMAL_BROWSER_RT/wayland" "$run/wayland-0"
-	--tmpfs "$HOME" --bind "$HOME/.mozilla" "$HOME/.mozilla" --bind "$HOME/Downloads" "$HOME/Downloads"
-	--bind-try "$HOME/.config/mozilla" "$HOME/.config/mozilla"
+	--tmpfs "$HOME" --bind "$HOME/Downloads" "$HOME/Downloads"
+	# The sandbox's profile root at both places Firefox looks: ~/.mozilla (legacy) and
+	# ~/.config/mozilla (XDG, used when ~/.mozilla/firefox doesn't exist). One folder, so
+	# whichever Firefox picks, the profile persists and a second start finds the first.
+	--bind "$ARCHMINIMAL_BROWSER_PROFILE" "$HOME/.mozilla" --bind "$ARCHMINIMAL_BROWSER_PROFILE" "$HOME/.config/mozilla"
 	--ro-bind-try /sys/devices/system/cpu /sys/devices/system/cpu
 	--ro-bind-try /var/cache/fontconfig /var/cache/fontconfig
 )
@@ -29,9 +39,7 @@ done
 for p in .config/fontconfig .config/gtk-3.0 .config/gtk-4.0 .local/share/fonts .icons; do
 	a+=(--ro-bind-try "$HOME/$p" "$HOME/$p")
 done
-if [[ -S $ARCHMINIMAL_BROWSER_RT/bus ]]; then
-	a+=(--bind "$ARCHMINIMAL_BROWSER_RT/bus" "$run/bus" --setenv DBUS_SESSION_BUS_ADDRESS "unix:path=$run/bus")
-fi
+a+=(--bind "$ARCHMINIMAL_BROWSER_BUS" "$run/bus" --setenv DBUS_SESSION_BUS_ADDRESS "unix:path=$run/bus")
 
 # Reduced copies, so the sandbox learns no other account, resolver or stable machine id.
 exec 11< <(printf '%s:x:%s:%s::%s:/usr/bin/nologin\n' "$ARCHMINIMAL_USER" "$ARCHMINIMAL_UID" "$ARCHMINIMAL_GID" "$HOME")

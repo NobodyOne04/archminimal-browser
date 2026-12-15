@@ -24,12 +24,17 @@ no microphone, camera, sound server or secrets, and as little of the kernel as F
   window joins the running sandboxed instance.
 - **Files** (bubblewrap): `--unshare-all`, `--die-with-parent`, `--new-session` (no typing into the
   terminal it came from), `--cap-drop ALL`, `--clearenv` with only `HOME`, `LANG`, `PATH`,
-  `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `MOZ_ENABLE_WAYLAND=1` and the D-Bus proxy address below.
+  `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `MOZ_ENABLE_WAYLAND=1` and the private bus address below.
   - read-only: `/usr`, and from `/etc` only what Firefox needs (`fonts`, `ssl`, `ca-certificates`,
     `firefox` (the policy), `localtime`, `ld.so.cache`, `nsswitch.conf`, `hosts`, `gtk-3.0`, `xdg`,
     `mime.types`; `passwd`, `group`, `resolv.conf` and a random `machine-id` written fresh for each
     start); `/sys/devices/system/cpu` and the fontconfig cache only
-  - home is an empty tmpfs with only `~/.mozilla` and `~/Downloads` bound read-write; fonts and GTK
+  - home is an empty tmpfs with only the profile root and `~/Downloads` bound read-write. The
+    profile root is the sandbox's own, `~/.local/share/archminimal-browser/mozilla`, bound at both
+    `~/.mozilla` and `~/.config/mozilla` (newer Firefox uses the XDG one when `~/.mozilla/firefox`
+    doesn't exist; with only one bound, the profile would land in the tmpfs and vanish). Never the
+    real `~/.mozilla` or `~/.config/mozilla`: the unsandboxed escape hatch must not load files (startup caches,
+    native-messaging manifests, prefs) a hijacked sandboxed browser could write; fonts and GTK
     theme read-only. Uploads: only from `~/Downloads` (Firefox's own file dialog sees nothing else)
   - private `/tmp`, new `/proc` (own PID namespace), minimal `/dev` (`null`, `zero`, `random`,
     `urandom`, `shm`), **no GPU device** (software rendering), no X11 socket, no `/opt`, no `/run`
@@ -43,13 +48,17 @@ no microphone, camera, sound server or secrets, and as little of the kernel as F
   clock or host name, and `ioctl(TIOCSTI)`/`ioctl(TIOCLINUX)` (typing into a terminal).
   `clone`/`unshare` with user namespaces stay allowed: Firefox's own sandbox needs them inside.
 - **Network** (pasta): Firefox gets its own network namespace from `pasta` (passt), which carries its
-  connections to the internet. Inside it, before Firefox starts, an nftables table drops everything
-  to `10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `169.254/16`, `127/8` outside the namespace,
-  `fc00::/7`, `fe80::/10` and the host (`--map-host-loopback none`), except DNS to pasta's forwarder,
-  (`169.254.0.53`, `--dns-forward`), which goes to the system resolver (so DNS over TLS from
-  archminimal-security still applies). No ports are forwarded in either direction (`-t/-u/-T/-U none`).
-  If the rules can't be loaded, Firefox doesn't start (fails closed). Firefox itself can't change those rules: it runs in a nested user namespace
-  without rights over that network namespace.
+  connections to the internet, **IPv4 only** (`--ipv4-only`: a LAN's IPv6 addresses are often
+  global, so no fixed prefix list could block them). Inside it, before Firefox starts, an nftables
+  table rejects everything to `0/8`, `10/8`, `100.64/10`, `127/8` outside the namespace, `169.254/16`,
+  `172.16/12`, `192.0.0/24`, `192.168/16`, `198.18/15`, multicast and reserved, **the host's own
+  subnets** (read from the namespace's addresses at start, set `local4`: they are the LAN even when
+  they are public addresses), any IPv6 outside loopback, and the host (`--no-map-gw`); except DNS to
+  pasta's forwarder (`169.254.0.53`, `--dns-forward`), which goes to the system resolver (so DNS over
+  TLS from archminimal-security still applies). No ports are forwarded in either direction
+  (`-t/-u/-T/-U none`). If the rules or the subnet set can't be loaded, Firefox doesn't start (fails
+  closed). Firefox itself can't change those rules: it runs in a nested user namespace without rights
+  over that network namespace.
 - **Display** (Wayland security context): a small helper (`sandbox/wl-sandbox-socket`, python-pywayland,
   bindings generated at install from `wayland-protocols`' `security-context-v1.xml`) asks Hyprland for
   a sandboxed socket (engine `org.archminimal.browser`) and binds only that socket into the sandbox.
@@ -57,26 +66,37 @@ no microphone, camera, sound server or secrets, and as little of the kernel as F
   outputs, …) and hides the rest: screen capture (screencopy, toplevel export), clipboard managers
   (data control), virtual keyboard and pointer, foreign toplevel lists. The socket closes when
   Firefox exits.
-- **D-Bus**: through `xdg-dbus-proxy`, only Firefox's own `org.mozilla.firefox.*` names (own and
-  talk), so a second start hands its link to the running browser instead of opening the profile twice.
-  Nothing else: no notifications, no portals (no screen sharing, camera, outside file chooser, or
-  "open with" an app outside the sandbox).
+- **D-Bus**: a private bus (`dbus-daemon` with `sandbox/bus.conf`, socket in
+  `$XDG_RUNTIME_DIR/archminimal-browser-bus/`), shared only by sandboxed browsers, so a second start
+  hands its link to the running one instead of opening the profile twice. Not the desktop's session
+  bus, not even filtered: an unsandboxed Firefox there owns the same `org.mozilla.firefox.*` names, and
+  handing it a URL would leave the sandbox. `bus.conf` lets clients own only `org.mozilla.firefox*`
+  names and has no service directory, so nothing can be activated (started) through it. No
+  notifications, no portals (no screen sharing, camera, outside file chooser, or "open with" an app
+  outside the sandbox).
 - **Sound**: none. No PipeWire or PulseAudio socket: the sound server runs outside the sandbox and
   parses everything a client sends, so it would be a way out; it also controls the microphone. Pages
   play silently. Sound can come back later only through its own ADR.
 - **Camera**: no device, no portal: video calls with camera or mic don't work in this browser.
-- **Escape hatch**: `/usr/lib/firefox/firefox` still starts it unsandboxed, for a one-off; the wrapper's
-  `--help` says so. `make uninstall` removes the wrapper, desktop file, filter and helper.
-- **Layout**: wrapper → `xdg-dbus-proxy` (background) → `pasta` runs `sandbox/inside` in the new
-  network namespace → `nft -f net.nft` → `wl-sandbox-socket` → `bwrap` → Firefox. Installed to
+- **Escape hatch**: `/usr/lib/firefox/firefox` still starts it unsandboxed, for a one-off, with the real
+  `~/.mozilla` (a separate profile: no logins shared with the sandbox, and nothing the sandbox wrote);
+  the wrapper's `--help` says so. `make uninstall` removes the wrapper, desktop file, filter and helper.
+- **Layout**: wrapper → private bus (started once, kept) → `pasta` runs `sandbox/inside` in the new
+  network namespace → `nft -f net.nft` + host subnets → `wl-sandbox-socket` → `bwrap` → Firefox. Installed to
   `/usr/local/lib/archminimal-browser/`, root-owned; `make check` compares every file with the repo.
+- **Review fixes** (automated security review of the first version): the filtered session-bus proxy
+  could reach an unsandboxed Firefox's names (now a private bus); the profile was shared with the
+  escape hatch (now its own root); IPv6 and public-address LANs passed the fixed ranges (now IPv4 only
+  and the host's own subnets). Found by the container test while fixing those: Firefox put its profile
+  in the XDG location, which was still the tmpfs (now bound too).
 - **Tested before the VM** (Debian trixie arm64 container, headless Sway with security-context,
   firefox-esr 153): selftest all ok; the same probes outside the sandbox find 16 holes; with an
   allow-all filter the mount probe fails; Firefox loads a page inside, and its content processes
   still get their own user namespace and a second seccomp filter on top of this one.
-- **Self-test**: `firefox --selftest` builds the same sandbox around a probe script instead of
-  Firefox and reports each wall (home, environment, LAN, host loopback, internet, DNS, a denied
-  syscall, Wayland globals). `make check` runs it.
+- **Self-test**: `firefox --selftest [HOST:PORT...]` builds the same sandbox around a probe script instead of
+  Firefox and reports each wall (home, own profile root, environment, private bus without activation,
+  no IPv6, LAN, host loopback, internet, DNS, a denied syscall, Wayland globals); each HOST:PORT given
+  (a real service on the LAN or the host) must be unreachable. `make check` runs it.
 - **Verify on the VM** (`make check` + by hand): from inside, `ls ~` shows only `.mozilla` and
   `Downloads`; `curl` to the router, the Mac host and `127.0.0.1` fails, `https://example.org` loads;
   `grim` from inside is refused while it works outside; a clipboard manager sees nothing from it;
@@ -84,7 +104,7 @@ no microphone, camera, sound server or secrets, and as little of the kernel as F
   namespaces available.
 - **Consequences**: + a hijacked browser can't read keys or secrets, attack the LAN or the host, watch
   the screen or clipboard, inject input, play or record sound, or reach the sound server; the parent process loses most kernel attack
-  surface. − more moving parts (bubblewrap, pasta, nftables, xdg-dbus-proxy, a Wayland helper, a seccomp filter);
+  surface. − more moving parts (bubblewrap, pasta, nftables, a private dbus-daemon, a Wayland helper, a seccomp filter);
   uploads only from `~/Downloads`; no sound, screen sharing, camera, mic, notifications, printing, USB security keys
   (WebAuthn), password-manager browser links, or GPU acceleration; reaching a LAN or local dev server
   needs the unsandboxed escape hatch; a Firefox update that needs a new path shows as a broken
@@ -92,7 +112,7 @@ no microphone, camera, sound server or secrets, and as little of the kernel as F
 
 ## Technologies and alternatives
 - Involved: bubblewrap 0.13, passt/pasta, nftables, python-libseccomp 2.6, python-pywayland 0.4,
-  wayland-protocols 1.50 (`security-context-v1`), xdg-dbus-proxy 0.1.9, Hyprland 0.57 (all Arch Linux ARM, aarch64).
+  wayland-protocols 1.50 (`security-context-v1`), dbus-daemon, iproute2, Hyprland 0.57 (all Arch Linux ARM, aarch64).
 - Alternatives: the first draft (home and LAN hidden only partly, full Wayland and sound): rejected
   by the owner as not strict enough; Firejail: setuid root, a large attack surface of its own;
   Flatpak Firefox: a good sandbox, but from Flathub, not the signed Arch package (0001), and it keeps

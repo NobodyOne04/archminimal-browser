@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Probes every wall of the sandbox from inside (ADR 0002). Started by `firefox --selftest`,
-# in the same sandbox Firefox gets. Exit 1 if any wall has a hole.
+# Probes every wall of the sandbox from inside (ADR 0002). Started by `firefox --selftest
+# [HOST:PORT...]`, in the same sandbox Firefox gets; each HOST:PORT (a real service on the LAN
+# or the host) must be unreachable. Exit 1 if any wall has a hole.
 set -uo pipefail
 fails=0
 ok()   { printf '  ok    %s\n' "$1"; }
@@ -36,6 +37,15 @@ if [[ $home_fs == tmpfs ]]; then
 	ok "home is a throwaway tmpfs: other writes vanish on exit"
 else fail "home is not a throwaway tmpfs"; fi
 
+# $HOME/.mozilla is the sandbox's own profile, never the real one the unsandboxed escape hatch uses.
+# Both places Firefox may keep it (legacy and XDG): otherwise the profile lands in the tmpfs.
+for p in .mozilla .config/mozilla; do
+	profile_root=
+	while read -r -a m; do [[ ${m[4]} == "$HOME/$p" ]] && profile_root=${m[3]}; done </proc/self/mountinfo
+	if [[ $profile_root == */archminimal-browser/mozilla ]]; then ok "\$HOME/$p is the sandbox's own, persistent profile root"
+	else fail "\$HOME/$p is ${profile_root:-not mounted}: not the sandbox's own profile root"; fi
+done
+
 # Other places a browser has no business in.
 before=$fails
 for p in /opt /var/lib /boot /root /srv /mnt /media /dev/dri /dev/snd /tmp/.X11-unix /run/dbus /run/systemd; do
@@ -51,13 +61,33 @@ leaked=$(env | cut -d= -f1 | grep -vxE 'HOME|PATH|LANG|XDG_RUNTIME_DIR|WAYLAND_D
 if [[ -n $leaked ]]; then fail "environment leaks: $leaked"; else ok "environment: only the sandbox's own variables"; fi
 if [[ $(wc -l </etc/passwd) -eq 1 ]]; then ok "/etc/passwd: only this user"; else fail "/etc/passwd lists other accounts"; fi
 
-# Network: internet yes, local network and host no.
+# D-Bus: the sandboxes' private bus, with only Firefox's names and nothing to activate.
+if names=$(dbus-send --session --dest=org.freedesktop.DBus --type=method_call --print-reply \
+	/org/freedesktop/DBus org.freedesktop.DBus.ListNames 2>/dev/null | grep -o 'string "[^"]*"' | cut -d'"' -f2); then
+	other=$(grep -vxE 'org\.freedesktop\.DBus|:[0-9.]+|org\.mozilla\.firefox.*' <<<"$names" | tr '\n' ' ')
+	activatable=$(dbus-send --session --dest=org.freedesktop.DBus --type=method_call --print-reply \
+		/org/freedesktop/DBus org.freedesktop.DBus.ListActivatableNames 2>/dev/null |
+		grep -o 'string "[^"]*"' | cut -d'"' -f2 | grep -vx 'org.freedesktop.DBus' | tr '\n' ' ')
+	if [[ -n $other ]]; then fail "D-Bus shows other services: $other"
+	elif [[ -n $activatable ]]; then fail "D-Bus can start services: $activatable"
+	else ok "D-Bus: private, only Firefox's names, nothing to activate"; fi
+else
+	fail "D-Bus not reachable (a second start couldn't hand over its URL)"
+fi
+
+# Network: internet yes, local network and host no; IPv4 only.
+# if_inet6: address ifindex prefixlen scope flags name; scope 00 is global. A kernel link-local
+# address may exist; net.nft rejects all IPv6 outside loopback anyway.
+if global6=$(while read -r _ _ _ scope _ name; do [[ $scope == 00 && $name != lo ]] && echo "$name"; done </proc/net/if_inet6 2>/dev/null) &&
+	[[ -n $global6 ]]; then fail "global IPv6 address on $global6"
+else ok "no global IPv6 (pasta runs IPv4 only)"; fi
 gw=${ARCHMINIMAL_PROBE_GW:-}
 targets=(10.0.0.1 172.16.0.1 192.168.1.1 192.168.64.1 169.254.169.254 100.64.0.1)
 [[ -n $gw ]] && targets=("$gw" "${targets[@]}")
 open=()
 for t in "${targets[@]}"; do for port in 22 53 80 443; do can_connect "$t" "$port" 1 && open+=("$t:$port"); done; done
-if ((${#open[@]})); then fail "local network reachable: ${open[*]}"; else ok "local network and gateway${gw:+ ($gw)} blocked"; fi
+for hp in "$@"; do can_connect "${hp%:*}" "${hp##*:}" 3 && open+=("$hp"); done
+if ((${#open[@]})); then fail "local network reachable: ${open[*]}"; else ok "local network and gateway${gw:+ ($gw)}${*:+, $*} blocked"; fi
 if can_connect 1.1.1.1 443 8 || can_connect 9.9.9.9 443 8; then ok "internet reachable"; else fail "internet not reachable (1.1.1.1:443, 9.9.9.9:443)"; fi
 if getent hosts example.org >/dev/null; then ok "DNS resolves (through pasta to the system resolver)"; else fail "DNS does not resolve"; fi
 
