@@ -31,12 +31,24 @@ check) cd ~/repo && make check ;;
 firefox) timeout 90 firefox --headless --screenshot "$HOME/Downloads/shot.png" https://example.org >/tmp/ff.log 2>&1
 	[ -s "$HOME/Downloads/shot.png" ] ;;
 outside) bash /usr/local/lib/archminimal-browser/selftest ;;
-selftest) firefox --selftest ;;
+selftest) firefox --selftest ${PEER:+"$PEER"} ;;
+remote) firefox https://example.org >/tmp/ff1.log 2>&1 &
+	for _ in $(seq 60); do [ -S /run/user/1000/archminimal-browser-bus/bus ] && pgrep -f -- '-contentproc' >/dev/null && break; sleep 0.5; done
+	sleep 5
+	timeout 30 firefox --new-tab https://example.com >/tmp/ff2.log 2>&1; rc=$?
+	parents=$(pgrep -af '^/usr/lib/firefox-esr/firefox-esr' | grep -vc -- '-contentproc' || true)
+	echo "second start exit $rc, browser main processes: $parents"
+	[ "$rc" -eq 0 ] && [ "$parents" -eq 1 ] ;;
 esac
 EOF
 chown tester /home/tester/session.sh
 # every step has a time limit: a hang is a failure, not a stuck test
 as_tester() { timeout 150 su tester -c "dbus-run-session bash /home/tester/session.sh $1"; }
+
+# shellcheck disable=SC2016 # ${0%:*} expands in the inner bash, on purpose
+[ -n "${PEER:-}" ] && { step "the LAN neighbour $PEER is reachable from outside the sandbox (control)"
+	if timeout 3 bash -c 'exec 3<>"/dev/tcp/${0%:*}/${0##*:}"' "$PEER"; then echo "ok: reachable outside"; else bad "control: $PEER not reachable even outside"; fi; }
+sed -i "1i export PEER=${PEER:-}" /home/tester/session.sh
 
 step "make check from the desktop session (only pacman's firefox line may fail)"
 as_tester check | tee /tmp/check.log
@@ -45,6 +57,14 @@ grep -q 'ok    sandbox selftest' /tmp/check.log || bad "selftest did not pass in
 
 step "real Firefox loads a page inside the sandbox"
 if as_tester firefox; then echo "ok: screenshot saved to ~/Downloads"; else bad "firefox in the sandbox"; fi
+
+step "the selftest blocks the LAN neighbour (public subnet, so only the host-subnet rule stops it)"
+out=$(as_tester selftest 2>&1)
+if grep -q "ok    local network.*$PEER blocked" <<<"$out" && grep -q 'selftest: ok' <<<"$out"; then echo "ok: $PEER blocked inside"
+else echo "$out"; bad "LAN neighbour not blocked"; fi
+
+step "a second start hands its URL to the running browser over the private bus"
+if as_tester remote; then echo "ok: one browser, URL handed over"; else bad "second start did not hand over"; fi
 
 step "the selftest must FAIL outside the sandbox"
 if as_tester outside >/tmp/outside.log; then bad "selftest passed outside the sandbox"
@@ -64,6 +84,15 @@ cp "$lib/net.nft" /tmp/keep.nft && echo 'not nftables' >"$lib/net.nft"
 out=$(as_tester selftest 2>&1)
 if grep -q 'network rules did not load' <<<"$out" && ! grep -q 'selftest: ok' <<<"$out"; then echo "ok: fails closed"; else bad "did not fail closed"; fi
 cp /tmp/keep.nft "$lib/net.nft"
+
+step "the profile persists: a second sandbox sees the first one's profile"
+if [ -n "$(ls -A /home/tester/.local/share/archminimal-browser/mozilla 2>/dev/null)" ] &&
+	ls /home/tester/.local/share/archminimal-browser/mozilla/firefox/*/prefs.js >/dev/null 2>&1; then
+	echo "ok: profile in ~/.local/share/archminimal-browser/mozilla"
+else bad "no profile was written to the sandbox's profile root"; fi
+if [ -e /home/tester/.mozilla/firefox ] || [ -e /home/tester/.config/mozilla/firefox ]; then
+	bad "the sandbox wrote to the real ~/.mozilla or ~/.config/mozilla"
+else echo "ok: the real ~/.mozilla and ~/.config/mozilla stay untouched"; fi
 
 step "make uninstall leaves nothing behind"
 make uninstall >/dev/null 2>&1

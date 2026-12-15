@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Firefox in the strict sandbox (ADR 0002). Installed as /usr/local/bin/firefox, so `firefox`,
-# Super + B and links all start it. Steps: D-Bus proxy here, then pasta (own network) runs
-# `inside`, which loads the firewall, gets a sandboxed Wayland socket and starts bubblewrap.
+# Super + B and links all start it. Steps: the sandboxes' private D-Bus here, then pasta (own
+# network) runs `inside`, which loads the firewall, gets a sandboxed Wayland socket, starts bwrap.
 set -euo pipefail
 
 lib=${ARCHMINIMAL_BROWSER_LIB:-/usr/local/lib/archminimal-browser}
@@ -17,9 +17,11 @@ case ${1:-} in
 		~/Downloads, internet but no local network or host, no sound, no privileged Wayland.
 
 		  firefox [firefox options] [URL]   start (or hand the URL to the running one)
-		  firefox --selftest                probe every wall of the sandbox, exit 1 on a hole
+		  firefox --selftest [HOST:PORT...]  probe every wall of the sandbox, exit 1 on a hole;
+		                                     each HOST:PORT (a real LAN service) must be unreachable
 
-		One-off start without the sandbox (local dev server, LAN device, sound):
+		One-off start without the sandbox (local dev server, LAN device, sound); it uses the
+		normal ~/.mozilla, not the sandbox's profile, so neither can tamper with the other:
 		  $ARCHMINIMAL_BROWSER_BIN
 		EOF
 		exit 0 ;;
@@ -28,36 +30,48 @@ esac
 
 [[ -n ${XDG_RUNTIME_DIR:-} && -d $XDG_RUNTIME_DIR ]] || die "XDG_RUNTIME_DIR is not set"
 [[ -n ${WAYLAND_DISPLAY:-} ]] || die "no Wayland session (WAYLAND_DISPLAY is not set)"
-for c in bwrap pasta nft xdg-dbus-proxy python3; do
+for c in bwrap pasta nft dbus-daemon dbus-send ip python3; do
 	command -v "$c" >/dev/null || die "$c is missing: make deps"
 done
 [[ -r $lib/seccomp.bpf ]] || die "$lib is not installed: sudo make install"
 
 rt=$(mktemp -d "$XDG_RUNTIME_DIR/archminimal-browser.XXXXXX")
-proxy=
-cleanup() {
-	[[ -n $proxy ]] && kill "$proxy" 2>/dev/null
-	[[ $rt == "$XDG_RUNTIME_DIR"/archminimal-browser.* ]] && rm -rf -- "$rt"
-}
+cleanup() { [[ $rt == "$XDG_RUNTIME_DIR"/archminimal-browser.* ]] && rm -rf -- "$rt"; }
 trap cleanup EXIT
-mkdir -p "$HOME/.mozilla" "$HOME/Downloads"
 
-# Only Firefox's own names: a second start finds the running browser and hands it the URL.
-if [[ -n ${DBUS_SESSION_BUS_ADDRESS:-} ]]; then
-	xdg-dbus-proxy "$DBUS_SESSION_BUS_ADDRESS" "$rt/bus" --filter \
-		--own='org.mozilla.firefox.*' --talk='org.mozilla.firefox.*' &
-	proxy=$!
-	for _ in {1..100}; do [[ -S $rt/bus ]] && break; sleep 0.02; done
-	[[ -S $rt/bus ]] || die "the D-Bus proxy did not start"
+# The sandbox's own profile root, shown inside as ~/.mozilla. Not the real ~/.mozilla: the
+# unsandboxed escape hatch must never load files a hijacked sandboxed browser could write.
+profile=${XDG_DATA_HOME:-$HOME/.local/share}/archminimal-browser/mozilla
+mkdir -p "$profile" && chmod 0700 "$profile"
+mkdir -p "$HOME/Downloads"
+
+# A private bus shared only by sandboxed browsers, so a second start hands its URL to the
+# running one. Never the desktop's session bus: an unsandboxed Firefox there owns the same
+# names, and handing it a URL would leave the sandbox. bus.conf allows no activation.
+busdir=$XDG_RUNTIME_DIR/archminimal-browser-bus
+mkdir -p "$busdir" && chmod 0700 "$busdir"
+bus=unix:path=$busdir/bus
+exec {lock}>"$busdir/lock"
+flock -w 10 "$lock" || die "the browsers' private D-Bus is locked by another start"
+if ! dbus-send --bus="$bus" --dest=org.freedesktop.DBus --type=method_call --print-reply \
+	/org/freedesktop/DBus org.freedesktop.DBus.GetId >/dev/null 2>&1; then
+	rm -f -- "$busdir/bus"
+	sed "s|@ADDRESS@|$bus|" "$lib/bus.conf" >"$busdir/bus.conf"
+	# {lock}>&-: the daemon outlives this start and must not inherit (and hold) the lock
+	dbus-daemon --config-file="$busdir/bus.conf" --fork --nopidfile --nosyslog >/dev/null {lock}>&- ||
+		die "the browsers' private D-Bus did not start"
 fi
+exec {lock}>&-
 
 ARCHMINIMAL_GID=$(id -g)
 ARCHMINIMAL_USER=$(id -un)
 export ARCHMINIMAL_BROWSER_RT=$rt ARCHMINIMAL_UID=$UID ARCHMINIMAL_GID ARCHMINIMAL_USER
+export ARCHMINIMAL_BROWSER_PROFILE=$profile ARCHMINIMAL_BROWSER_BUS=$busdir/bus
 # The selftest checks the old gateway is unreachable from inside.
 ARCHMINIMAL_PROBE_GW=$(ip -4 route show default 2>/dev/null | awk '{print $3; exit}') || true
 export ARCHMINIMAL_PROBE_GW
 
-# Own network namespace; no port forwarded either way, gateway not mapped to the host.
-pasta --config-net --quiet --no-map-gw -t none -u none -T none -U none \
+# Own network namespace, IPv4 only (a LAN's IPv6 addresses can be global, so no prefix list
+# could block them); no port forwarded either way, gateway not mapped to the host.
+pasta --config-net --quiet --ipv4-only --no-map-gw -t none -u none -T none -U none \
 	--dns-forward "$ARCHMINIMAL_BROWSER_DNS" -- "$lib/inside" "$@"

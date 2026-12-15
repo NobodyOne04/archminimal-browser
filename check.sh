@@ -31,12 +31,12 @@ if [ -e "$dist" ]; then fail "$dist exists and overrides $installed"; else ok "n
 lib=/usr/local/lib/archminimal-browser
 wrapper=/usr/local/bin/firefox
 missing=()
-for c in bwrap pasta nft xdg-dbus-proxy; do command -v "$c" >/dev/null || missing+=("$c"); done
+for c in bwrap pasta nft dbus-daemon dbus-send ip; do command -v "$c" >/dev/null || missing+=("$c"); done
 python3 -I -c 'import seccomp, pywayland' 2>/dev/null || missing+=(python-libseccomp/python-pywayland)
 if ((${#missing[@]})); then fail "sandbox tools missing: ${missing[*]} (make deps)"; else ok "sandbox tools installed"; fi
 
 for pair in "sandbox/archminimal-browser:$wrapper" "sandbox/inside:$lib/inside" "sandbox/selftest:$lib/selftest" \
-	"sandbox/wl-sandbox-socket:$lib/wl-sandbox-socket" "sandbox/net.nft:$lib/net.nft"; do
+	"sandbox/wl-sandbox-socket:$lib/wl-sandbox-socket" "sandbox/net.nft:$lib/net.nft" "sandbox/bus.conf:$lib/bus.conf"; do
 	src=${pair%%:*} dst=${pair#*:}
 	if cmp -s "$src" "$dst"; then ok "$dst matches the repo"; else fail "$dst missing or differs (sudo make install)"; fi
 done

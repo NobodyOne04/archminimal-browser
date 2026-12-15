@@ -41,14 +41,18 @@ that takes over the whole browser still finds:
 
 | Wall | Inside the sandbox |
 |---|---|
-| Files | only `~/.mozilla` and `~/Downloads`; the rest of home is an empty, throwaway folder; system files read-only; no `/opt`, `/var`, `/boot` |
+| Files | only its own profile (`~/.local/share/archminimal-browser/mozilla`, seen inside as `~/.mozilla` and `~/.config/mozilla`) and `~/Downloads`; the rest of home is an empty, throwaway folder; system files read-only; no `/opt`, `/var`, `/boot` |
 | Environment | no variables from your shell (API keys stay out), a one-user `/etc/passwd`, a random machine id |
-| Network | internet only, through pasta; the local network, the gateway, the host and link-local addresses are rejected; DNS goes to the system resolver |
+| Network | internet only, IPv4, through pasta; the local network (private ranges and the host's own subnets), the gateway, the host and link-local addresses are rejected; DNS goes to the system resolver |
 | Display | a sandboxed Wayland socket: no screen capture, clipboard managers, virtual keyboard or mouse, window lists |
 | Sound, camera, GPU | none |
-| D-Bus | only Firefox's own names (a second start hands the link to the running browser) |
+| D-Bus | a private bus shared only by sandboxed browsers (a second start hands the link to the running one); nothing on it can be started |
 | Kernel | a seccomp filter: no ptrace, bpf, io_uring, keyrings, mounting, module loading, terminal injection, …; Firefox's own sandbox still runs inside |
 
 What doesn't work in it: sound, video calls, screen sharing, printing, USB security keys, password-manager
 browser links, uploads from outside `~/Downloads`, LAN or `localhost` sites. For those, one-off and
-unsandboxed: `/usr/lib/firefox/firefox`.
+unsandboxed: `/usr/lib/firefox/firefox`. That one uses the normal `~/.mozilla`, a separate profile: the
+sandbox's logins and cookies aren't there, and nothing the sandbox wrote can reach it.
+
+`firefox --selftest 192.168.64.1:22` also checks that the given services (the Mac host, a router) are
+unreachable from inside.

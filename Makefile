@@ -31,7 +31,7 @@ define need_root
 endef
 
 deps: ## Install Firefox and the sandbox tools (official, signed Arch packages)
-	sudo pacman -S --needed firefox bubblewrap passt nftables xdg-dbus-proxy \
+	sudo pacman -S --needed firefox bubblewrap passt nftables dbus iproute2 \
 		python-libseccomp python-pywayland wayland-protocols wayland-utils
 
 install: lint ## Install policy and sandbox (root)
@@ -40,7 +40,7 @@ install: lint ## Install policy and sandbox (root)
 	install -o root -g root -m 0644 $(POLICY_SRC) $(POLICY)
 	install -d -o root -g root -m 0755 $(LIB) $(dir $(DESKTOP))
 	install -o root -g root -m 0755 sandbox/inside sandbox/selftest sandbox/wl-sandbox-socket $(LIB)/
-	install -o root -g root -m 0644 sandbox/net.nft $(LIB)/
+	install -o root -g root -m 0644 sandbox/net.nft sandbox/bus.conf $(LIB)/
 	python3 -I sandbox/gen-seccomp $(LIB)/seccomp.bpf
 	python3 -I sandbox/gen-wayland-bindings $(LIB)/protocols
 	chown -R root:root $(LIB) && chmod -R go-w $(LIB)
@@ -66,6 +66,15 @@ lint: ## Policy against Firefox's schema, shellcheck, Python syntax
 	@if command -v shellcheck >/dev/null; then shellcheck $(SCRIPTS) && echo "shellcheck: ok"; else echo "shellcheck: not installed, skipped"; fi
 	@python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' $(PYTHON) && echo "python syntax: ok"
 
+# A LAN on a public-looking subnet (TEST-NET-3), with a neighbour serving HTTP: only the
+# host-subnet blocking in `inside` stops the sandbox from reaching it, not the fixed ranges.
 test-container: ## On the Mac: build test/Dockerfile and run the sandbox tests in it (Docker/OrbStack)
 	docker build -q -t archminimal-browser-test test
-	docker run --rm --privileged -v "$(CURDIR)":/src:ro archminimal-browser-test /src/test/run.sh
+	docker network inspect archminimal-browser-test >/dev/null 2>&1 || \
+		docker network create --subnet 203.0.113.0/24 archminimal-browser-test >/dev/null
+	docker rm -f archminimal-browser-peer >/dev/null 2>&1 || true
+	docker run -d --rm --name archminimal-browser-peer --network archminimal-browser-test --ip 203.0.113.50 \
+		archminimal-browser-test python3 -m http.server 8000 >/dev/null
+	docker run --rm --privileged --network archminimal-browser-test -e PEER=203.0.113.50:8000 \
+		-v "$(CURDIR)":/src:ro archminimal-browser-test /src/test/run.sh; \
+		rc=$$?; docker rm -f archminimal-browser-peer >/dev/null; exit $$rc

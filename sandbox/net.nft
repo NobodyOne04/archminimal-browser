@@ -1,12 +1,17 @@
 # Loaded inside the browser's own network namespace (ADR 0002), before Firefox starts.
 # Internet only: nothing on the local network, the host, link-local or multicast.
 # 169.254.0.53 is pasta's DNS forwarder (ARCHMINIMAL_BROWSER_DNS in archminimal-browser).
+# local4 gets the host's own subnets at start (`inside`). pasta runs IPv4 only; ip6 is a backstop.
 table inet archminimal_browser {
+	set local4 {
+		type ipv4_addr; flags interval;
+	}
 	chain output {
 		type filter hook output priority 0; policy accept;
 		oif "lo" accept
 		ip daddr 169.254.0.53 meta l4proto { tcp, udp } th dport 53 accept
+		ip daddr @local4 reject
 		ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 } reject
-		ip6 daddr { ::/127, ::ffff:0:0/96, 64:ff9b::/96, fc00::/7, fe80::/10, ff00::/8 } reject
+		meta nfproto ipv6 oif != "lo" reject
 	}
 }

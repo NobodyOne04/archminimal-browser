@@ -18,7 +18,7 @@ Hardened Firefox for the archminimal Arch Linux ARM (aarch64) VM. Decisions: `do
 - `bin/lint-policies`: schema check (unknown policies or keys, types, enum values).
 - `check.sh`: policy and sandbox installed, identical, root-owned; `firefox` resolves to the wrapper.
 - `sandbox/`: the strict sandbox (ADR 0002). `archminimal-browser` (→ `/usr/local/bin/firefox`) starts
-  the D-Bus proxy and pasta; `inside` loads `net.nft`, then `wl-sandbox-socket` gets a security-context
+  the browsers' private D-Bus (`bus.conf`) and pasta; `inside` loads `net.nft`, then `wl-sandbox-socket` gets a security-context
   Wayland socket and execs bwrap; `selftest` probes the walls from inside; `gen-seccomp` and
   `gen-wayland-bindings` run at install (→ `/usr/local/lib/archminimal-browser/`).
 - `docs/adr/`: decision records (`NNNN-*.adr`, index `README.md`).
@@ -32,6 +32,8 @@ Hardened Firefox for the archminimal Arch Linux ARM (aarch64) VM. Decisions: `do
   arm64, headless Sway, firefox-esr; `test/run.sh`): lint, install, check with the selftest, Firefox
   loading a page, and the selftest must catch holes (outside the sandbox, allow-all filter, broken
   firewall rules must stop the start). Only pacman's `firefox not installed` line fails there.
+- The profile root is bound at both `~/.mozilla` and `~/.config/mozilla`: Firefox picks the XDG one
+  when the legacy one has no `firefox/`; bind only one and the profile silently lives in the tmpfs.
 - Inside the sandbox `PATH` is `/usr/bin` and `/etc` is a short list: a tool that is a symlink into
   `/etc` (Debian's `awk`) is missing there.
 - Never edit a Firefox profile (`prefs.js`, `user.js`): everything goes through the locked policy (ADR 0001).
