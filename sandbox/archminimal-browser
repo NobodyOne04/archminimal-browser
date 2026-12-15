@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Firefox in the strict sandbox (ADR 0002). Installed as /usr/local/bin/firefox, so `firefox`,
+# Super + B and links all start it. Steps: D-Bus proxy here, then pasta (own network) runs
+# `inside`, which loads the firewall, gets a sandboxed Wayland socket and starts bubblewrap.
+set -euo pipefail
+
+lib=${ARCHMINIMAL_BROWSER_LIB:-/usr/local/lib/archminimal-browser}
+export ARCHMINIMAL_BROWSER_BIN=${ARCHMINIMAL_BROWSER_BIN:-/usr/lib/firefox/firefox}
+export ARCHMINIMAL_BROWSER_DNS=169.254.0.53 # pasta answers DNS here; must match net.nft
+
+die() { echo "archminimal-browser: $*" >&2; exit 1; }
+
+case ${1:-} in
+	--help | -h)
+		cat <<-EOF
+		Firefox in a strict sandbox (archminimal-browser, ADR 0002): sees only ~/.mozilla and
+		~/Downloads, internet but no local network or host, no sound, no privileged Wayland.
+
+		  firefox [firefox options] [URL]   start (or hand the URL to the running one)
+		  firefox --selftest                probe every wall of the sandbox, exit 1 on a hole
+
+		One-off start without the sandbox (local dev server, LAN device, sound):
+		  $ARCHMINIMAL_BROWSER_BIN
+		EOF
+		exit 0 ;;
+	--selftest) shift; export ARCHMINIMAL_BROWSER_SELFTEST=1 ;;
+esac
+
+[[ -n ${XDG_RUNTIME_DIR:-} && -d $XDG_RUNTIME_DIR ]] || die "XDG_RUNTIME_DIR is not set"
+[[ -n ${WAYLAND_DISPLAY:-} ]] || die "no Wayland session (WAYLAND_DISPLAY is not set)"
+for c in bwrap pasta nft xdg-dbus-proxy python3; do
+	command -v "$c" >/dev/null || die "$c is missing: make deps"
+done
+[[ -r $lib/seccomp.bpf ]] || die "$lib is not installed: sudo make install"
+
+rt=$(mktemp -d "$XDG_RUNTIME_DIR/archminimal-browser.XXXXXX")
+proxy=
+cleanup() {
+	[[ -n $proxy ]] && kill "$proxy" 2>/dev/null
+	[[ $rt == "$XDG_RUNTIME_DIR"/archminimal-browser.* ]] && rm -rf -- "$rt"
+}
+trap cleanup EXIT
+mkdir -p "$HOME/.mozilla" "$HOME/Downloads"
+
+# Only Firefox's own names: a second start finds the running browser and hands it the URL.
+if [[ -n ${DBUS_SESSION_BUS_ADDRESS:-} ]]; then
+	xdg-dbus-proxy "$DBUS_SESSION_BUS_ADDRESS" "$rt/bus" --filter \
+		--own='org.mozilla.firefox.*' --talk='org.mozilla.firefox.*' &
+	proxy=$!
+	for _ in {1..100}; do [[ -S $rt/bus ]] && break; sleep 0.02; done
+	[[ -S $rt/bus ]] || die "the D-Bus proxy did not start"
+fi
+
+ARCHMINIMAL_GID=$(id -g)
+ARCHMINIMAL_USER=$(id -un)
+export ARCHMINIMAL_BROWSER_RT=$rt ARCHMINIMAL_UID=$UID ARCHMINIMAL_GID ARCHMINIMAL_USER
+# The selftest checks the old gateway is unreachable from inside.
+ARCHMINIMAL_PROBE_GW=$(ip -4 route show default 2>/dev/null | awk '{print $3; exit}') || true
+export ARCHMINIMAL_PROBE_GW
+
+# Own network namespace; no port forwarded either way, gateway not mapped to the host.
+pasta --config-net --quiet --no-map-gw -t none -u none -T none -U none \
+	--dns-forward "$ARCHMINIMAL_BROWSER_DNS" -- "$lib/inside" "$@"

@@ -1,12 +1,12 @@
 # archminimal-browser — run `make help`.
 #
-# Hardened Firefox: the signed Arch package plus one root-owned, locked policy file
-# (ADR 0001). Nothing in your Firefox profile is touched.
+# Hardened Firefox: the signed Arch package, one root-owned, locked policy file (ADR 0001)
+# and a strict sandbox around all of it (ADR 0002). Nothing in your Firefox profile is touched.
 #
-#   make deps            # firefox from the official repos
-#   sudo make install    # copy the policy to /etc/firefox/policies/
-#   make check           # installed, identical, root-owned
-#   sudo make uninstall  # remove the policy (Firefox defaults return on next start)
+#   make deps            # firefox and the sandbox tools, from the official repos
+#   sudo make install    # policy, sandbox, `firefox` → the sandboxed wrapper
+#   make check           # installed, identical, root-owned; runs the sandbox selftest
+#   sudo make uninstall  # remove all of it (plain Firefox defaults on next start)
 
 SHELL         := /bin/bash
 .DEFAULT_GOAL := help
@@ -15,8 +15,13 @@ POLICY_SRC    := etc/firefox/policies/policies.json
 POLICY_DIR    := /etc/firefox/policies
 POLICY        := /etc/firefox/policies/policies.json
 SCHEMA        := schema/policies-schema-162.json
+LIB           := /usr/local/lib/archminimal-browser
+WRAPPER       := /usr/local/bin/firefox
+DESKTOP       := /usr/local/share/applications/firefox.desktop
+SCRIPTS       := check.sh sandbox/archminimal-browser sandbox/inside sandbox/selftest test/run.sh
+PYTHON        := bin/lint-policies sandbox/wl-sandbox-socket sandbox/gen-seccomp sandbox/gen-wayland-bindings
 
-.PHONY: help deps install uninstall check lint
+.PHONY: help deps install uninstall check lint test-container
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"} /^[a-zA-Z_-]+:.*##/ {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -25,25 +30,42 @@ define need_root
 	@if [ "$$(id -u)" -ne 0 ]; then echo "error: run with sudo: sudo make $@"; exit 1; fi
 endef
 
-deps: ## Install Firefox (official, signed Arch package)
-	sudo pacman -S --needed firefox
+deps: ## Install Firefox and the sandbox tools (official, signed Arch packages)
+	sudo pacman -S --needed firefox bubblewrap passt nftables xdg-dbus-proxy \
+		python-libseccomp python-pywayland wayland-protocols wayland-utils
 
-install: lint ## Install the locked policy (root)
+install: lint ## Install policy and sandbox (root)
 	$(need_root)
 	install -d -o root -g root -m 0755 /etc/firefox $(POLICY_DIR)
 	install -o root -g root -m 0644 $(POLICY_SRC) $(POLICY)
+	install -d -o root -g root -m 0755 $(LIB) $(dir $(DESKTOP))
+	install -o root -g root -m 0755 sandbox/inside sandbox/selftest sandbox/wl-sandbox-socket $(LIB)/
+	install -o root -g root -m 0644 sandbox/net.nft $(LIB)/
+	python3 -I sandbox/gen-seccomp $(LIB)/seccomp.bpf
+	python3 -I sandbox/gen-wayland-bindings $(LIB)/protocols
+	chown -R root:root $(LIB) && chmod -R go-w $(LIB)
+	install -o root -g root -m 0755 sandbox/archminimal-browser $(WRAPPER)
+	sed 's|^Exec=[^ ]*firefox|Exec=$(WRAPPER)|' /usr/share/applications/firefox.desktop > $(DESKTOP)
+	chmod 0644 $(DESKTOP)
 	@./check.sh
-	@echo "Restart Firefox, then open about:policies: every policy Active, no Errors tab."
+	@echo "Restart Firefox (quit it fully first), then: about:policies all Active; firefox --selftest all ok."
 
-uninstall: ## Remove the policy (root)
+uninstall: ## Remove policy and sandbox (root)
 	$(need_root)
-	rm -f /etc/firefox/policies/policies.json
+	rm -f /etc/firefox/policies/policies.json /usr/local/bin/firefox /usr/local/share/applications/firefox.desktop
+	rm -rf /usr/local/lib/archminimal-browser
 	-rmdir /etc/firefox/policies /etc/firefox 2>/dev/null
-	@echo "Removed. Firefox uses its defaults from the next start."
+	@echo "Removed. \`firefox\` is plain /usr/bin/firefox again, with its defaults, from the next start."
 
-check: ## Verify the installed policy against the repo
+check: ## Verify the installed policy and sandbox, run the selftest
 	@./check.sh
 
-lint: ## Validate the policy against Firefox's schema, shellcheck
+lint: ## Policy against Firefox's schema, shellcheck, Python syntax
 	@python3 -I bin/lint-policies $(POLICY_SRC) $(SCHEMA)
-	@if command -v shellcheck >/dev/null; then shellcheck check.sh && echo "shellcheck: ok"; else echo "shellcheck: not installed, skipped"; fi
+	@for f in $(SCRIPTS); do bash -n "$$f" || exit 1; done && echo "bash -n: ok"
+	@if command -v shellcheck >/dev/null; then shellcheck $(SCRIPTS) && echo "shellcheck: ok"; else echo "shellcheck: not installed, skipped"; fi
+	@python3 -I -c 'import ast,sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' $(PYTHON) && echo "python syntax: ok"
+
+test-container: ## On the Mac: build test/Dockerfile and run the sandbox tests in it (Docker/OrbStack)
+	docker build -q -t archminimal-browser-test test
+	docker run --rm --privileged -v "$(CURDIR)":/src:ro archminimal-browser-test /src/test/run.sh

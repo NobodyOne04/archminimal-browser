@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+"""Generate the pywayland bindings for security-context-v1 (ADR 0002).
+
+usage: python3 -I gen-wayland-bindings OUT_DIR
+Reads the XML from wayland-protocols, writes OUT_DIR/security_context_v1/.
+"""
+import os
+import sys
+
+from pywayland.scanner import Protocol
+
+XML = "/usr/share/wayland-protocols/staging/security-context/security-context-v1.xml"
+
+
+def main(out):
+    os.makedirs(out, exist_ok=True)
+    proto = Protocol.parse_file(XML)
+    # its requests take only fds and its own objects: no core interfaces to import
+    proto.output(out, {i.name: proto.name for i in proto.interface})
+    print(f"{out}/{proto.name}: generated from {XML}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Ask the compositor for a sandboxed Wayland socket, then exec a command (ADR 0002).
+
+usage: wl-sandbox-socket SOCKET_PATH -- COMMAND [ARGS...]
+
+Clients that connect to SOCKET_PATH get a wp_security_context_v1 context: Hyprland
+then offers them only its plain globals, no screen capture, clipboard managers,
+virtual input or toplevel lists. The compositor keeps listening until the write end
+of a pipe closes; that end is put on fd 9 for `bwrap --sync-fd 9`, so the socket
+dies with the sandbox. Without the protocol it refuses: a full socket would undo
+the point of the sandbox.
+"""
+import os
+import socket
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "protocols"))
+
+from pywayland.client import Display  # noqa: E402
+from security_context_v1 import WpSecurityContextManagerV1  # noqa: E402
+
+SYNC_FD = 9
+
+
+def die(msg):
+    print(f"archminimal-browser: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def main(argv):
+    if len(argv) < 4 or argv[2] != "--":
+        die("usage: wl-sandbox-socket SOCKET_PATH -- COMMAND [ARGS...]")
+    path, command = argv[1], argv[3:]
+
+    display = Display()
+    display.connect()
+    found = {}
+
+    def on_global(registry, name, interface, version):
+        if interface == WpSecurityContextManagerV1.name:
+            found["manager"] = registry.bind(name, WpSecurityContextManagerV1, 1)
+
+    registry = display.get_registry()
+    registry.dispatcher["global"] = on_global
+    display.roundtrip()
+    if "manager" not in found:
+        die("the compositor has no wp_security_context_v1; not starting with a full Wayland socket")
+
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(path)
+    listener.listen(64)
+    close_r, close_w = os.pipe()
+
+    context = found["manager"].create_listener(listener.fileno(), close_r)
+    context.set_sandbox_engine("org.archminimal.browser")
+    context.set_app_id("firefox")
+    context.set_instance_id(str(os.getpid()))
+    context.commit()
+    context.destroy()
+    display.roundtrip()  # a protocol error (e.g. a bad fd) surfaces here, before the exec
+    display.disconnect()
+    listener.close()  # the compositor holds its own copy
+    os.close(close_r)
+
+    os.dup2(close_w, SYNC_FD, inheritable=True)
+    if close_w != SYNC_FD:
+        os.close(close_w)
+    os.execvp(command[0], command)
+
+
+if __name__ == "__main__":
+    main(sys.argv)

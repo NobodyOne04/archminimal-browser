@@ -27,4 +27,39 @@ done
 dist=/usr/lib/firefox/distribution/policies.json
 if [ -e "$dist" ]; then fail "$dist exists and overrides $installed"; else ok "no $dist"; fi
 
+# Sandbox (ADR 0002).
+lib=/usr/local/lib/archminimal-browser
+wrapper=/usr/local/bin/firefox
+missing=()
+for c in bwrap pasta nft xdg-dbus-proxy; do command -v "$c" >/dev/null || missing+=("$c"); done
+python3 -I -c 'import seccomp, pywayland' 2>/dev/null || missing+=(python-libseccomp/python-pywayland)
+if ((${#missing[@]})); then fail "sandbox tools missing: ${missing[*]} (make deps)"; else ok "sandbox tools installed"; fi
+
+for pair in "sandbox/archminimal-browser:$wrapper" "sandbox/inside:$lib/inside" "sandbox/selftest:$lib/selftest" \
+	"sandbox/wl-sandbox-socket:$lib/wl-sandbox-socket" "sandbox/net.nft:$lib/net.nft"; do
+	src=${pair%%:*} dst=${pair#*:}
+	if cmp -s "$src" "$dst"; then ok "$dst matches the repo"; else fail "$dst missing or differs (sudo make install)"; fi
+done
+if [ -s "$lib/seccomp.bpf" ] && [ -f "$lib/protocols/security_context_v1/__init__.py" ]; then ok "seccomp filter and Wayland bindings generated"
+else fail "seccomp filter or Wayland bindings missing (sudo make install)"; fi
+# The wrapper decides what the browser sees: nobody but root may change it or its helpers.
+if [ -e "$lib" ]; then
+	loose=$(find "$wrapper" "$lib" \( ! -user root -o -perm /022 \) -printf '%p ' 2>/dev/null)
+	if [ -n "$loose" ]; then fail "not root-owned or writable by others: $loose"; else ok "wrapper and $lib root-owned, not writable by others"; fi
+fi
+
+desktop=/usr/local/share/applications/firefox.desktop
+if [ -f "$desktop" ] && ! grep '^Exec=' "$desktop" | grep -qv "^Exec=$wrapper"; then ok "$desktop starts the sandbox"
+else fail "$desktop missing or an Exec line skips the sandbox (sudo make install)"; fi
+found=$(env -i HOME="$HOME" bash -lc 'command -v firefox' 2>/dev/null)
+if [ "$found" = "$wrapper" ]; then ok "\`firefox\` in a login shell is the sandbox wrapper"
+else fail "\`firefox\` in a login shell is ${found:-not found}, not $wrapper (PATH order)"; fi
+
+# The walls themselves: needs the desktop session (Wayland), so not under sudo.
+if [ "$(id -u)" -ne 0 ] && [ -n "${WAYLAND_DISPLAY:-}" ] && [ -x "$wrapper" ]; then
+	if "$wrapper" --selftest; then ok "sandbox selftest"; else fail "sandbox selftest (see above)"; fi
+else
+	printf '  skip  %s\n' "sandbox selftest: run \`make check\` (no sudo) from the desktop"
+fi
+
 if [ "$fails" -eq 0 ]; then echo "check: ok"; else echo "check: $fails FAIL"; exit 1; fi
