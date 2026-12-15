@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Fixed
+- Sandbox: the machine's own subnets are read on the host (all interfaces) and checked; no list or a bad one stops the start
 - Sandbox: a private D-Bus instead of the filtered session bus, its own profile root (bound where Firefox looks, so it persists), IPv4 only and the host's own subnets blocked
 
 ### Added
