@@ -1,18 +1,22 @@
 # archminimal-browser
 
 Hardened Firefox for the archminimal Arch Linux ARM desktop: the signed Arch package, configured only
-through one root-owned, locked policy file. Your profile is never edited. Decision: [ADR 0001](docs/adr/0001-hardened-firefox-through-locked-policies.adr).
+through one root-owned, locked policy file ([ADR 0001](docs/adr/0001-hardened-firefox-through-locked-policies.adr)),
+and run in a strict sandbox ([ADR 0002](docs/adr/0002-firefox-runs-in-a-strict-sandbox.adr)). Your profile
+is never edited.
 
 ## Use
 
 ```
-make deps            # firefox from the official repos
-sudo make install    # lint, copy the policy, check
-make check           # installed, identical, root-owned
-sudo make uninstall  # remove it; Firefox defaults return on next start
+make deps            # firefox and the sandbox tools from the official repos
+sudo make install    # lint, policy, sandbox; `firefox` becomes the sandboxed wrapper
+make check           # from the desktop, no sudo: files, ownership, and the sandbox selftest
+firefox --selftest   # probe every wall of the sandbox
+sudo make uninstall  # remove it all; plain Firefox with its defaults from the next start
 ```
 
-Then restart Firefox and open `about:policies`: every policy should be Active, with no Errors tab.
+Quit Firefox fully, start it again, then open `about:policies`: every policy should be Active, with no
+Errors tab.
 
 ## What the policy does
 
@@ -29,3 +33,22 @@ Then restart Firefox and open `about:policies`: every policy should be Active, w
 
 A site without HTTPS asks once and can be allowed for the session. To add an extension, add its id to
 `ExtensionSettings` in `etc/firefox/policies/policies.json`, then `make lint` and `sudo make install`.
+
+## The sandbox
+
+`/usr/local/bin/firefox` (so `firefox`, `Super + B` and links) starts Firefox inside bubblewrap. A page
+that takes over the whole browser still finds:
+
+| Wall | Inside the sandbox |
+|---|---|
+| Files | only `~/.mozilla` and `~/Downloads`; the rest of home is an empty, throwaway folder; system files read-only; no `/opt`, `/var`, `/boot` |
+| Environment | no variables from your shell (API keys stay out), a one-user `/etc/passwd`, a random machine id |
+| Network | internet only, through pasta; the local network, the gateway, the host and link-local addresses are rejected; DNS goes to the system resolver |
+| Display | a sandboxed Wayland socket: no screen capture, clipboard managers, virtual keyboard or mouse, window lists |
+| Sound, camera, GPU | none |
+| D-Bus | only Firefox's own names (a second start hands the link to the running browser) |
+| Kernel | a seccomp filter: no ptrace, bpf, io_uring, keyrings, mounting, module loading, terminal injection, …; Firefox's own sandbox still runs inside |
+
+What doesn't work in it: sound, video calls, screen sharing, printing, USB security keys, password-manager
+browser links, uploads from outside `~/Downloads`, LAN or `localhost` sites. For those, one-off and
+unsandboxed: `/usr/lib/firefox/firefox`.

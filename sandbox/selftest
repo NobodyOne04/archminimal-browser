@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Probes every wall of the sandbox from inside (ADR 0002). Started by `firefox --selftest`,
+# in the same sandbox Firefox gets. Exit 1 if any wall has a hole.
+set -uo pipefail
+fails=0
+ok()   { printf '  ok    %s\n' "$1"; }
+fail() { printf '  FAIL  %s\n' "$1"; fails=$((fails + 1)); }
+skip() { printf '  skip  %s\n' "$1"; }
+# shellcheck disable=SC2016 # $0/$1 expand in the inner bash, on purpose
+can_connect() { timeout "${3:-3}" bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>/dev/null; }
+
+# Home: only the profile, Downloads and read-only look-and-feel files.
+allowed_home=" .mozilla Downloads .config .local .icons "
+allowed_config=" mozilla fontconfig gtk-3.0 gtk-4.0 "
+extra=()
+for e in "$HOME"/.[!.]* "$HOME"/*; do
+	[[ -e $e ]] || continue
+	[[ $allowed_home == *" ${e##*/} "* ]] || extra+=("${e##*/}")
+done
+for e in "$HOME"/.config/*; do
+	[[ -e $e ]] || continue
+	[[ $allowed_config == *" ${e##*/} "* ]] || extra+=(".config/${e##*/}")
+done
+for e in "$HOME"/.local/* "$HOME"/.local/share/*; do
+	[[ -e $e ]] || continue
+	[[ ${e#"$HOME"/} == .local/share || ${e#"$HOME"/} == .local/share/fonts ]] || extra+=("${e#"$HOME"/}")
+done
+if ((${#extra[@]})); then fail "home shows ${extra[*]}"; else ok "home: only profile, Downloads, look-and-feel"; fi
+# Writes elsewhere in home land in memory and vanish with the sandbox.
+home_fs=
+while read -r -a m; do # mountinfo: field 5 is the mount point, the type follows the "-"
+	[[ ${m[4]} == "$HOME" ]] || continue
+	for ((i = 6; i < ${#m[@]}; i++)); do [[ ${m[i]} == - ]] && home_fs=${m[i + 1]} && break; done
+done </proc/self/mountinfo
+if [[ $home_fs == tmpfs ]]; then
+	ok "home is a throwaway tmpfs: other writes vanish on exit"
+else fail "home is not a throwaway tmpfs"; fi
+
+# Other places a browser has no business in.
+before=$fails
+for p in /opt /var/lib /boot /root /srv /mnt /media /dev/dri /dev/snd /tmp/.X11-unix /run/dbus /run/systemd; do
+	if [[ -e $p ]]; then fail "$p is visible"; fi
+done
+for s in "$XDG_RUNTIME_DIR"/*pipewire* "$XDG_RUNTIME_DIR"/*pulse*; do
+	if [[ -e $s ]]; then fail "a sound socket is visible: $s"; fi
+done
+if ((fails == before)); then ok "no sound socket, /opt, /var/lib, /boot, GPU or X11"; fi
+
+# Environment: nothing from the user's shell.
+leaked=$(env | cut -d= -f1 | grep -vxE 'HOME|PATH|LANG|XDG_RUNTIME_DIR|WAYLAND_DISPLAY|MOZ_ENABLE_WAYLAND|DBUS_SESSION_BUS_ADDRESS|ARCHMINIMAL_PROBE_GW|PWD|SHLVL|_|OLDPWD' | tr '\n' ' ')
+if [[ -n $leaked ]]; then fail "environment leaks: $leaked"; else ok "environment: only the sandbox's own variables"; fi
+if [[ $(wc -l </etc/passwd) -eq 1 ]]; then ok "/etc/passwd: only this user"; else fail "/etc/passwd lists other accounts"; fi
+
+# Network: internet yes, local network and host no.
+gw=${ARCHMINIMAL_PROBE_GW:-}
+targets=(10.0.0.1 172.16.0.1 192.168.1.1 192.168.64.1 169.254.169.254 100.64.0.1)
+[[ -n $gw ]] && targets=("$gw" "${targets[@]}")
+open=()
+for t in "${targets[@]}"; do for port in 22 53 80 443; do can_connect "$t" "$port" 1 && open+=("$t:$port"); done; done
+if ((${#open[@]})); then fail "local network reachable: ${open[*]}"; else ok "local network and gateway${gw:+ ($gw)} blocked"; fi
+if can_connect 1.1.1.1 443 8 || can_connect 9.9.9.9 443 8; then ok "internet reachable"; else fail "internet not reachable (1.1.1.1:443, 9.9.9.9:443)"; fi
+if getent hosts example.org >/dev/null; then ok "DNS resolves (through pasta to the system resolver)"; else fail "DNS does not resolve"; fi
+
+# Kernel surface: mounting is denied even in a fresh user namespace; user namespaces still work.
+if unshare -r true 2>/dev/null; then ok "user namespaces work (Firefox's own sandbox needs them)"
+else fail "user namespaces don't work: Firefox's own sandbox would be off"; fi
+if unshare -r -m true 2>/dev/null; then fail "mount works inside a user namespace (seccomp filter missing)"
+else ok "mount denied (seccomp)"; fi
+
+# Wayland: no privileged globals on the sandboxed socket.
+if command -v wayland-info >/dev/null; then
+	if ! globals=$(wayland-info 2>/dev/null | grep -o "interface: '[a-z0-9_]*'"); then
+		fail "wayland-info could not connect"
+	else
+		bad=$(grep -oE 'zwlr_screencopy_manager_v1|ext_image_copy_capture_manager_v1|ext_output_image_capture_source_manager_v1|hyprland_toplevel_export_manager_v1|zwlr_data_control_manager_v1|ext_data_control_manager_v1|zwp_virtual_keyboard_manager_v1|zwlr_virtual_pointer_manager_v1|zwlr_foreign_toplevel_manager_v1|ext_foreign_toplevel_list_v1|zwlr_layer_shell_v1|zwlr_gamma_control_manager_v1|wp_security_context_manager_v1|zwp_input_method_manager_v2' <<<"$globals" | sort -u | tr '\n' ' ')
+		if [[ -n $bad ]]; then fail "privileged Wayland globals offered: $bad"
+		else ok "Wayland: sandboxed socket ($(wc -l <<<"$globals") globals, none privileged)"; fi
+	fi
+else
+	skip "Wayland globals (wayland-info not installed: pacman -S wayland-utils)"
+fi
+
+if ((fails)); then echo "selftest: $fails FAIL"; exit 1; fi
+echo "selftest: ok"

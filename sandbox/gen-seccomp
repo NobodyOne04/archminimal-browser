@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Write the sandbox's seccomp filter as BPF (ADR 0002): python3 -I gen-seccomp OUT.bpf
+
+Everything is allowed except kernel interfaces that a browser never needs and that
+exploits often use. Denied calls fail with EPERM. User namespaces stay allowed:
+Firefox's own sandbox creates them inside. Syscalls from another architecture
+(32-bit compat) are killed by libseccomp's default bad-arch action.
+"""
+import errno
+import sys
+
+import seccomp
+
+DENY = [
+    # debugging other processes, reading their memory
+    "ptrace", "process_vm_readv", "process_vm_writev",
+    # large kernel attack surfaces
+    "bpf", "perf_event_open", "userfaultfd", "io_uring_setup", "io_uring_enter", "io_uring_register",
+    "keyctl", "add_key", "request_key",
+    # mounting, also through a fresh user namespace
+    "mount", "umount2", "pivot_root", "open_tree", "move_mount", "fsopen", "fsconfig", "fsmount",
+    "fspick", "mount_setattr",
+    # system administration
+    "kexec_load", "kexec_file_load", "init_module", "finit_module", "delete_module", "swapon",
+    "swapoff", "reboot", "acct", "quotactl", "quotactl_fd", "syslog", "uselib",
+    "name_to_handle_at", "open_by_handle_at", "settimeofday", "clock_settime", "clock_adjtime",
+    "adjtimex", "sethostname", "setdomainname",
+]
+TIOCSTI, TIOCLINUX = 0x5412, 0x541C  # push input into a terminal
+
+
+def main(out):
+    f = seccomp.SyscallFilter(defaction=seccomp.ALLOW)
+    missing = []
+    for name in DENY:
+        try:
+            f.add_rule(seccomp.ERRNO(errno.EPERM), name)
+        except (RuntimeError, ValueError, OSError):
+            missing.append(name)  # not a syscall on this architecture
+    for req in (TIOCSTI, TIOCLINUX):
+        f.add_rule(seccomp.ERRNO(errno.EPERM), "ioctl", seccomp.Arg(1, seccomp.MASKED_EQ, 0xFFFFFFFF, req))
+    with open(out, "wb") as fh:
+        f.export_bpf(fh)
+    print(f"{out}: {len(DENY) - len(missing)} syscalls denied"
+          + (f", not on this architecture: {' '.join(missing)}" if missing else ""))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])
