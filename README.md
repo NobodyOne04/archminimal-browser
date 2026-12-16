@@ -34,6 +34,15 @@ Errors tab.
 A site without HTTPS asks once and can be allowed for the session. To add an extension, add its id to
 `ExtensionSettings` in `etc/firefox/policies/policies.json`, then `make lint` and `sudo make install`.
 
+## JavaScript without the JIT
+
+[ADR 0003](docs/adr/0003-javascript-without-jit-and-webassembly.adr): the JIT compilers and
+WebAssembly are off and locked (Firefox's autoconfig: `archminimal.cfg` and
+`defaults/pref/archminimal-autoconfig.js` in `/usr/lib/firefox`, root-owned; the policy can't set these).
+Most browser exploits start there. JavaScript still runs, in the interpreters: heavy web apps are 2-5x
+slower, and WebAssembly sites (Figma, browser games, some editors) don't work. It applies to the
+unsandboxed escape hatch too.
+
 ## The sandbox
 
 `/usr/local/bin/firefox` (so `firefox`, `Super + B` and links) starts Firefox inside bubblewrap. A page

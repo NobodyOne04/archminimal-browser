@@ -7,6 +7,7 @@ step() { printf '\n=== %s\n' "$1"; }
 bad()  { echo "TEST FAIL: $1"; fails=$((fails + 1)); }
 
 cp -r /src /home/tester/repo && chown -R tester /home/tester/repo && cd /home/tester/repo || exit 1
+export FIREFOX_DIR=/usr/lib/firefox-esr # Debian's Firefox folder (Arch: /usr/lib/firefox)
 # Debian's entry is firefox-esr.desktop; install expects Arch's name.
 sed 's|firefox-esr|firefox|g' /usr/share/applications/firefox-esr.desktop >/usr/share/applications/firefox.desktop
 
@@ -21,7 +22,7 @@ fi
 if grep FAIL /tmp/install.log | grep -v 'firefox not installed\|check: 1 FAIL'; then bad "make install check"; fi
 
 cat >/home/tester/session.sh <<'EOF'
-export XDG_RUNTIME_DIR=/run/user/1000 ARCHMINIMAL_BROWSER_BIN=/usr/lib/firefox-esr/firefox-esr
+export XDG_RUNTIME_DIR=/run/user/1000 ARCHMINIMAL_BROWSER_BIN=/usr/lib/firefox-esr/firefox-esr FIREFOX_DIR=/usr/lib/firefox-esr
 mkdir -p ~/.ssh && echo secret >~/.ssh/id_test && export SECRET_API_KEY=leak
 WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman sway -c /dev/null >/tmp/sway.log 2>&1 &
 for _ in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/wayland-1" ] && break; sleep 0.1; done
@@ -101,9 +102,14 @@ out=$(timeout 60 su tester -c 'ARCHMINIMAL_LOCAL4=not-a-subnet pasta --config-ne
 if grep -q 'could not block the local subnet not-a-subnet; not starting' <<<"$out"; then echo "ok: a bad subnet fails closed"
 else echo "$out"; bad "started with a bad subnet"; fi
 
+step "ADR 0003: Firefox itself reports the JIT and WebAssembly off and locked"
+if timeout 120 su tester -c 'python3 -I /src/test/jit-probe /usr/lib/firefox-esr/firefox-esr'; then echo "ok: JIT and WebAssembly off, locked"
+else bad "JIT or WebAssembly not off and locked"; fi
+
 step "make uninstall leaves nothing behind"
 make uninstall >/dev/null 2>&1
-left=$(ls -d /usr/local/bin/firefox /usr/local/lib/archminimal-browser /usr/local/share/applications/firefox.desktop /etc/firefox 2>/dev/null)
+left=$(ls -d /usr/local/bin/firefox /usr/local/lib/archminimal-browser /usr/local/share/applications/firefox.desktop /etc/firefox \
+	"$FIREFOX_DIR/archminimal.cfg" "$FIREFOX_DIR/defaults/pref/archminimal-autoconfig.js" 2>/dev/null)
 if [ -z "$left" ]; then echo "ok: all removed"; else bad "left behind: $left"; fi
 
 if ((fails)); then printf '\ncontainer test: %s FAIL\n' "$fails"; exit 1; fi

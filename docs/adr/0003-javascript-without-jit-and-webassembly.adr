@@ -1,0 +1,44 @@
+# 0003. JavaScript runs without the JIT and WebAssembly, locked through autoconfig
+
+- Status: Accepted (2026-12-16; left to Claude "as safe as possible" by the owner)
+- Date: 2026-12-16
+- Builds on: [0001](0001-hardened-firefox-through-locked-policies.adr), [0002](0002-firefox-runs-in-a-strict-sandbox.adr)
+
+Turns off Firefox's JavaScript just-in-time compilers and WebAssembly, the single biggest source of
+browser exploits, as Tor Browser does at its "Safer" level and above.
+
+## Technical details
+- **Problem**: most Firefox exploits in the wild start in the JIT compilers (IonMonkey, Baseline,
+  the regexp compiler) or WebAssembly: a bug turns page JavaScript into attacker code in the content
+  process. The sandbox (0002) limits what that code can reach afterwards; this removes the most used
+  way in.
+- **Why not the policy (0001)**: the `Preferences` policy only accepts an allow-list of prefixes
+  (`Policies.sys.mjs` in Firefox 162); `javascript.` is not on it.
+- **Mechanism**: Firefox's autoconfig, two root-owned files in Firefox's own folder, neither owned by
+  the package, so `pacman -Syu` leaves them in place:
+  - `/usr/lib/firefox/defaults/pref/archminimal-autoconfig.js`: `general.config.filename` =
+    `archminimal.cfg`, `general.config.obscure_value` = 0, `general.config.sandbox_enabled` = true
+    (the config file gets no chrome privileges, only the pref functions)
+  - `/usr/lib/firefox/archminimal.cfg`: `lockPref` (locked: about:config can't change it) for
+    `javascript.options.ion`, `.baselinejit`, `.native_regexp`, `.asmjs`, `.wasm` = false.
+    JavaScript still runs, in the interpreters.
+- **Repo**: `autoconfig/archminimal-autoconfig.js` and `autoconfig/archminimal.cfg`, installed by
+  `sudo make install` (`FIREFOX_DIR`, default `/usr/lib/firefox`), removed by `make uninstall`.
+- **Lint** (`bin/lint-autoconfig`): the `.cfg` runs as JavaScript in Firefox, so it may hold only
+  comments and `lockPref("javascript.options.<name>", false);` lines, its first line a comment (Firefox
+  skips it); the `.js` exactly those three `pref` lines.
+- **check**: both files installed, identical to the repo, root-owned.
+- **Test** (`test/jit-probe`, in `make test-container`): starts the real Firefox headless with
+  Marionette and asks it: each of the five prefs false and locked, and a page sees no `WebAssembly`.
+- **Verify on the VM**: `about:config` shows the five prefs locked (padlock) to false.
+- **Consequences**: + the JIT and WebAssembly exploit classes are gone from every page; − heavy
+  JavaScript sites (maps, editors, big web apps) run 2-5 times slower; WebAssembly sites (Figma,
+  in-browser games, some video and photo editors) don't work. No per-site exception: a site that
+  needs them is a site for the unsandboxed escape hatch (`/usr/lib/firefox/firefox`), which reads the
+  same files, so the JIT stays off there too (by design: one setting for the whole machine).
+
+## Technologies and alternatives
+- Involved: Firefox autoconfig (`general.config.*`, `lockPref`), Firefox 162.
+- Alternatives: `defaultPref` in `defaults/pref` without autoconfig: not locked, any process can turn
+  the JIT back on in `prefs.js`; per-site JIT exceptions: Firefox has none for content; leaving the
+  JIT on: faster, keeps the biggest exploit class.
