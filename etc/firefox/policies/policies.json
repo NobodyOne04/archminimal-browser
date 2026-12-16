@@ -59,7 +59,13 @@
     "FirefoxSuggest": { "WebSuggestions": false, "SponsoredSuggestions": false, "ImproveSuggest": false, "Locked": true },
     "Preferences": {
       "media.peerconnection.ice.default_address_only": { "Value": true, "Status": "locked" },
-      "media.peerconnection.ice.no_host": { "Value": true, "Status": "locked" }
+      "media.peerconnection.ice.no_host": { "Value": true, "Status": "locked" },
+      "network.http.speculative-parallel-limit": { "Value": 0, "Type": "number", "Status": "locked" },
+      "network.prefetch-next": { "Value": false, "Status": "locked" },
+      "network.preconnect": { "Value": false, "Status": "locked" },
+      "network.early-hints.preconnect.enabled": { "Value": false, "Status": "locked" },
+      "browser.urlbar.speculativeConnect.enabled": { "Value": false, "Status": "locked" },
+      "browser.places.speculativeConnect.enabled": { "Value": false, "Status": "locked" }
     },
     "ExtensionSettings": {
       "*": {

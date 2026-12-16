@@ -15,12 +15,14 @@ if [ ! -f "$installed" ]; then fail "$installed missing (sudo make install)"
 elif cmp -s etc/firefox/policies/policies.json "$installed"; then ok "$installed matches the repo"
 else fail "$installed differs from the repo (sudo make install)"; fi
 
-# Anyone who can write the file or a folder above it can rewrite the policy.
+# Anyone who can write the file or a folder above it can rewrite the policy. Firefox runs as
+# the user: it must still get through the folders (x) and read the file (r), or it has no policy.
 for p in /etc /etc/firefox /etc/firefox/policies "$installed"; do
 	[ -e "$p" ] || continue
 	read -r owner mode < <(stat -c '%U:%G %a' "$p")
-	if [ "$owner" = root:root ] && [ $((8#$mode & 8#022)) -eq 0 ]; then ok "$p $owner $mode"
-	else fail "$p is $owner $mode (want root:root, not group/other writable)"; fi
+	if [ -d "$p" ]; then need=1; else need=4; fi
+	if [ "$owner" = root:root ] && [ $((8#$mode & 8#022)) -eq 0 ] && [ $((8#$mode & need)) -ne 0 ]; then ok "$p $owner $mode"
+	else fail "$p is $owner $mode (want root:root, not group/other writable, readable by Firefox)"; fi
 done
 
 # A policies.json in Firefox's own folder would be read instead of ours.
@@ -51,8 +53,13 @@ for pair in "sandbox/archminimal-browser:$wrapper" "sandbox/inside:$lib/inside" 
 	src=${pair%%:*} dst=${pair#*:}
 	if cmp -s "$src" "$dst"; then ok "$dst matches the repo"; else fail "$dst missing or differs (sudo make install)"; fi
 done
-if [ -s "$lib/seccomp.bpf" ] && [ -f "$lib/protocols/security_context_v1/__init__.py" ]; then ok "seccomp filter and Wayland bindings generated"
-else fail "seccomp filter or Wayland bindings missing (sudo make install)"; fi
+# The filter is generated at install: compare it with a fresh one, so a stale or weakened
+# filter fails like any other file that differs from the repo.
+fresh=$(mktemp) && trap 'rm -f "$fresh"' EXIT
+if python3 -I sandbox/gen-seccomp "$fresh" >/dev/null 2>&1 && cmp -s "$fresh" "$lib/seccomp.bpf"; then ok "$lib/seccomp.bpf matches sandbox/gen-seccomp"
+else fail "$lib/seccomp.bpf missing or differs from sandbox/gen-seccomp (sudo make install)"; fi
+if [ -f "$lib/protocols/security_context_v1/__init__.py" ]; then ok "Wayland bindings generated"
+else fail "Wayland bindings missing (sudo make install)"; fi
 # The wrapper decides what the browser sees: nobody but root may change it or its helpers.
 if [ -e "$lib" ]; then
 	loose=$(find "$wrapper" "$lib" \( ! -user root -o -perm /022 \) -printf '%p ' 2>/dev/null)
@@ -60,8 +67,29 @@ if [ -e "$lib" ]; then
 fi
 
 desktop=/usr/local/share/applications/firefox.desktop
-if [ -f "$desktop" ] && ! grep '^Exec=' "$desktop" | grep -qv "^Exec=$wrapper"; then ok "$desktop starts the sandbox"
-else fail "$desktop missing or an Exec line skips the sandbox (sudo make install)"; fi
+# Every Exec's program must be exactly the wrapper, and there must be at least one; desktop
+# entries allow spaces around `=`.
+nexec=0 badexec=
+while IFS= read -r line || [[ -n $line ]]; do # the last line may have no newline
+	[[ $line =~ ^[[:space:]]*Exec[[:space:]]*= ]] || continue # parsers allow spaces before the key
+	read -r prog _ <<<"${line#*=}"
+	nexec=$((nexec + 1))
+	[[ $prog == "$wrapper" ]] || badexec+="${prog:-(empty)} "
+done < <(cat "$desktop" 2>/dev/null)
+if [ "$nexec" -gt 0 ] && [ -z "$badexec" ]; then ok "$desktop starts the sandbox ($nexec Exec lines)"
+else fail "$desktop missing or an Exec line skips the sandbox: ${badexec:-no Exec line} (sudo make install)"; fi
+# Root reads them either way: a launcher users can't reach leaves them Arch's unsandboxed one.
+for f in "$desktop:004" "$wrapper:005"; do # others need read (o+r), the wrapper also run (o+x)
+	path=${f%:*} mode=${f##*:} blocked=
+	if [ -e "$path" ] && [ -z "$(find "$path" -maxdepth 0 -perm "-$mode")" ]; then blocked=$path; fi
+	p=$path
+	while [ -z "$blocked" ] && [ "$p" != / ]; do # every folder above it: others need o+x
+		p=$(dirname -- "$p")
+		if [ -e "$p" ] && [ -z "$(find "$p" -maxdepth 0 -perm -001)" ]; then blocked=$p; fi
+	done
+	if [ -z "$blocked" ]; then ok "users can reach $path"
+	else fail "users can't reach $path: $blocked is closed to others (open it yourself: install keeps existing modes)"; fi
+done
 found=$(env -i HOME="$HOME" bash -lc 'command -v firefox' 2>/dev/null)
 if [ "$found" = "$wrapper" ]; then ok "\`firefox\` in a login shell is the sandbox wrapper"
 else fail "\`firefox\` in a login shell is ${found:-not found}, not $wrapper (PATH order)"; fi

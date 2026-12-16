@@ -34,6 +34,10 @@ Errors tab.
 A site without HTTPS asks once and can be allowed for the session. To add an extension, add its id to
 `ExtensionSettings` in `etc/firefox/policies/policies.json`, then `make lint` and `sudo make install`.
 
+`sudo make install` never overwrites a policy, `firefox` wrapper, desktop entry or autoconfig file it
+didn't install: it names the file and stops before changing anything; move it away and run it again.
+`sudo make uninstall` removes only what install put there.
+
 ## JavaScript without the JIT
 
 [ADR 0003](docs/adr/0003-javascript-without-jit-and-webassembly.adr): the JIT compilers and
@@ -50,7 +54,7 @@ that takes over the whole browser still finds:
 
 | Wall | Inside the sandbox |
 |---|---|
-| Files | only its own profile (`~/.local/share/archminimal-browser/mozilla`, seen inside as `~/.mozilla` and `~/.config/mozilla`) and `~/Downloads`; the rest of home is an empty, throwaway folder; system files read-only; no `/opt`, `/var`, `/boot` |
+| Files | only its own profile (`~/.local/share/archminimal-browser/mozilla`, seen inside as `~/.mozilla` and `~/.config/mozilla`) and `~/Downloads` (if either is a link to home, above it or to the normal profile, the browser refuses to start); the rest of home is an empty, throwaway folder; system files read-only; no `/opt`, `/var`, `/boot` |
 | Environment | no variables from your shell (API keys stay out), a one-user `/etc/passwd`, a random machine id |
 | Network | internet only, IPv4, through pasta; the local network (private ranges and the host's own subnets), the gateway, the host and link-local addresses are rejected; DNS goes to the system resolver |
 | Display | a sandboxed Wayland socket: no screen capture, clipboard managers, virtual keyboard or mouse, window lists |

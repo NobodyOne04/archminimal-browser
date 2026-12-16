@@ -89,6 +89,28 @@ no microphone, camera, sound server or secrets, and as little of the kernel as F
   escape hatch (now its own root); IPv6 and public-address LANs passed the fixed ranges (now IPv4 only
   and the host's own subnets). Found by the container test while fixing those: Firefox put its profile
   in the XDG location, which was still the tmpfs (now bound too).
+- **Codex review** (all merged work, 2026-12-17), each fixed with a test:
+  - a bind source is resolved first: `~/Downloads` or the profile root pointing at home, above it,
+    or at the unsandboxed profile (`~/.mozilla`, `~/.config/mozilla`) stops the start
+  - the deny set also holds point-to-point peers (a VPN's other end) and every route's gateway,
+    merged into disjoint prefixes (an nft interval set refuses overlaps, which stopped every start)
+  - `make install` never overwrites a file it didn't install (policy, wrapper, desktop entry,
+    autoconfig): it stops before any change and names it (`bin/claim`). Ours means listed in
+    `/var/lib/archminimal-browser/installed-files` (root 600) or identical to a git version of its
+    source (an install from before the list). Uninstall removes only those. The new sandbox is built
+    in `$(LIB).new` and swapped in with its wrapper only after that check. (Moving files aside and
+    restoring them was tried first; two more Codex reviews found it could lose files when interrupted.)
+  - addresses, routes and nexthop objects are read as iproute2 JSON (`ip -j`): a point-to-point
+    address is blocked as itself plus the peer's prefix; every gateway (routes, multipath, nexthop
+    objects; a route naming an unknown one stops the start); and every route's destination, in any
+    table, that doesn't go the way the internet goes (a VPN's company network on public
+    addresses). The internet's way is what the kernel picks for 1.1.1.1 (`ip route get`): its
+    gateway, or on a tunnel without one its device. Only the exact halves 0.0.0.0/1 and
+    128.0.0.0/1, a full-tunnel VPN's way of being the internet, stay open. The list reaches
+    `inside` as a file and is loaded and checked in one `nft` call each (10,000 prefixes); the unsandboxed profile's `firefox/` folders are
+    resolved too, and an overlap in either direction stops the start
+  - generated files get explicit modes (root's umask 077 locked the user out); `check.sh` compares
+    the filter with a fresh `gen-seccomp` and wants every desktop `Exec` to be exactly the wrapper
 - **Tested before the VM** (Debian trixie arm64 container, headless Sway with security-context,
   firefox-esr 153): selftest all ok; the same probes outside the sandbox find 16 holes; with an
   allow-all filter the mount probe fails; Firefox loads a page inside, and its content processes

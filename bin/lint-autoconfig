@@ -22,6 +22,15 @@ def lines(path):
 
 def main(js, cfg):
     errors = []
+    for path in (js, cfg):
+        raw = open(path, "rb").read()
+        if any(b > 127 for b in raw) or b"\r" in raw:
+            errors.append(f"{path}: ASCII only, LF line ends (JavaScript also ends lines at CR, U+2028 and U+2029)")
+    if errors:
+        for e in errors:
+            print(e)
+        print("autoconfig: FAIL")
+        return 1
     if not open(cfg).readline().startswith("//"):
         errors.append(f"{cfg}:1: Firefox skips the first line of the .cfg: it must be a comment")
     got = lines(js)

@@ -17,9 +17,21 @@ POLICY        := /etc/firefox/policies/policies.json
 SCHEMA        := schema/policies-schema-162.json
 LIB           := /usr/local/lib/archminimal-browser
 FIREFOX_DIR   ?= /usr/lib/firefox
+STAGE         := $(LIB).new
+MANIFEST      := /var/lib/archminimal-browser/installed-files
 WRAPPER       := /usr/local/bin/firefox
 DESKTOP       := /usr/local/share/applications/firefox.desktop
-SCRIPTS       := check.sh sandbox/archminimal-browser sandbox/inside sandbox/selftest test/run.sh
+DESKTOP_GEN    = sed 's|^Exec=[^ ]*firefox|Exec=$(WRAPPER)|' /usr/share/applications/firefox.desktop
+AUTOCONFIG_JS := $(FIREFOX_DIR)/defaults/pref/archminimal-autoconfig.js
+AUTOCONFIG_CFG:= $(FIREFOX_DIR)/archminimal.cfg
+# Files outside $(LIB) that install writes, each 'DST=SRC' (bin/claim): an existing one that isn't
+# a version of SRC stops the install; uninstall removes only these. Quoted: a path may have spaces.
+# $(LIB) itself, $(STAGE) and $(LIB).old are this project's own names and always replaced.
+CLAIMS         = '$(POLICY)=$(CURDIR)/$(POLICY_SRC)' \
+                 '$(AUTOCONFIG_JS)=$(CURDIR)/autoconfig/archminimal-autoconfig.js' \
+                 '$(AUTOCONFIG_CFG)=$(CURDIR)/autoconfig/archminimal.cfg' \
+                 '$(WRAPPER)=$(CURDIR)/sandbox/archminimal-browser' '$(DESKTOP)=$(DESKTOP_SRC)'
+SCRIPTS       := bin/claim check.sh sandbox/archminimal-browser sandbox/inside sandbox/selftest test/run.sh
 PYTHON        := bin/lint-policies bin/lint-autoconfig test/jit-probe sandbox/wl-sandbox-socket sandbox/gen-seccomp sandbox/gen-wayland-bindings
 
 .PHONY: help deps install uninstall check lint test-container
@@ -35,30 +47,53 @@ deps: ## Install Firefox and the sandbox tools (official, signed Arch packages)
 	sudo pacman -S --needed firefox bubblewrap passt nftables dbus iproute2 \
 		python-libseccomp python-pywayland wayland-protocols wayland-utils
 
+# the desktop entry as install would write it (uninstall builds one too, to compare)
+DESKTOP_SRC   := $(STAGE)/firefox.desktop
+
 install: lint ## Install policy and sandbox (root)
 	$(need_root)
-	install -d -o root -g root -m 0755 /etc/firefox $(POLICY_DIR)
-	install -o root -g root -m 0644 $(POLICY_SRC) $(POLICY)
-	install -o root -g root -m 0644 autoconfig/archminimal-autoconfig.js $(FIREFOX_DIR)/defaults/pref/
-	install -o root -g root -m 0644 autoconfig/archminimal.cfg $(FIREFOX_DIR)/
-	install -d -o root -g root -m 0755 $(LIB) $(dir $(DESKTOP))
-	install -o root -g root -m 0755 sandbox/inside sandbox/selftest sandbox/wl-sandbox-socket $(LIB)/
-	install -o root -g root -m 0644 sandbox/net.nft sandbox/bus.conf $(LIB)/
-	python3 -I sandbox/gen-seccomp $(LIB)/seccomp.bpf
-	python3 -I sandbox/gen-wayland-bindings $(LIB)/protocols
-	chown -R root:root $(LIB) && chmod -R go-w $(LIB)
-	install -o root -g root -m 0755 sandbox/archminimal-browser $(WRAPPER)
-	sed 's|^Exec=[^ ]*firefox|Exec=$(WRAPPER)|' /usr/share/applications/firefox.desktop > $(DESKTOP)
-	chmod 0644 $(DESKTOP)
+	# 1. Build the new sandbox aside, in $(STAGE): a failure here leaves the running install alone.
+	rm -rf $(STAGE) && install -d -o root -g root -m 0755 $(STAGE)
+	install -o root -g root -m 0755 sandbox/inside sandbox/selftest sandbox/wl-sandbox-socket $(STAGE)/
+	install -o root -g root -m 0644 sandbox/net.nft sandbox/bus.conf $(STAGE)/
+	python3 -I sandbox/gen-seccomp $(STAGE)/seccomp.bpf
+	python3 -I sandbox/gen-wayland-bindings $(STAGE)/protocols
+	$(DESKTOP_GEN) > $(STAGE)/firefox.desktop
+	# explicit modes: the generators follow root's umask (077 would lock the user out)
+	chown -R root:root $(STAGE) && chmod -R u=rwX,go=rX $(STAGE)
+	# 2. Every file outside must be absent or ours; otherwise stop here, nothing changed. Only
+	#    missing folders are created (install -d would also reset an existing one's mode).
+	for d in /etc/firefox $(POLICY_DIR) $(dir $(DESKTOP)); do [ -d "$$d" ] || install -d -o root -g root -m 0755 "$$d"; done
+	bin/claim check '$(MANIFEST)' $(CLAIMS)
+	# 3. The lock-down first: policy and JIT-off are in place before any new wrapper can start a
+	#    browser. Each file is recorded as ours once it is in place. -T: a file, never into a folder.
+	install -T -o root -g root -m 0644 $(POLICY_SRC) '$(POLICY)' && bin/claim record '$(MANIFEST)' '$(POLICY)'
+	install -T -o root -g root -m 0644 autoconfig/archminimal-autoconfig.js '$(AUTOCONFIG_JS)' && bin/claim record '$(MANIFEST)' '$(AUTOCONFIG_JS)'
+	install -T -o root -g root -m 0644 autoconfig/archminimal.cfg '$(AUTOCONFIG_CFG)' && bin/claim record '$(MANIFEST)' '$(AUTOCONFIG_CFG)'
+	# 4. Switch: the new helpers and at once the wrapper that matches them; if any step fails,
+	#    the old helpers come back. (One admin, one install at a time: two at once could trip
+	#    over $(STAGE).)
+	rm -rf $(LIB).old && if [ -d $(LIB) ]; then mv $(LIB) $(LIB).old; fi
+	if ! mv $(STAGE) $(LIB) || ! install -T -o root -g root -m 0755 sandbox/archminimal-browser '$(WRAPPER)' || \
+		! bin/claim record '$(MANIFEST)' '$(WRAPPER)'; then \
+		rm -rf $(LIB) && if [ -d $(LIB).old ]; then mv $(LIB).old $(LIB); fi; exit 1; fi
+	install -T -o root -g root -m 0644 $(LIB)/firefox.desktop '$(DESKTOP)' && bin/claim record '$(MANIFEST)' '$(DESKTOP)'
+	rm -rf $(LIB).old
 	@FIREFOX_DIR=$(FIREFOX_DIR) ./check.sh
 	@echo "Restart Firefox (quit it fully first), then: about:policies all Active; firefox --selftest all ok."
 
 uninstall: ## Remove policy and sandbox (root)
 	$(need_root)
-	rm -f /etc/firefox/policies/policies.json /usr/local/bin/firefox /usr/local/share/applications/firefox.desktop
-	rm -rf /usr/local/lib/archminimal-browser
-	rm -f $(FIREFOX_DIR)/defaults/pref/archminimal-autoconfig.js $(FIREFOX_DIR)/archminimal.cfg
-	-rmdir /etc/firefox/policies /etc/firefox 2>/dev/null
+	# an install from before installed-files: its desktop entry is compared with a fresh one
+	# (empty if Firefox itself is gone already: that entry then stays, everything else goes)
+	rm -rf $(STAGE) && install -d -o root -g root -m 0700 $(STAGE)
+	$(DESKTOP_GEN) > $(DESKTOP_SRC) 2>/dev/null || : > $(DESKTOP_SRC)
+	bin/claim release '$(MANIFEST)' $(CLAIMS)
+	@# a launcher left behind (not verifiably ours, e.g. after a Firefox update) would start nothing
+	@if grep -qsE '^[[:space:]]*Exec[[:space:]]*=[[:space:]]*$(WRAPPER)( |$$)' '$(DESKTOP)'; then \
+		echo "warning: $(DESKTOP) still starts $(WRAPPER), which is gone now; it isn't verifiably ours, so it stays: remove it yourself"; fi
+	rm -rf $(LIB) $(STAGE) $(LIB).old
+	-rmdir $(dir $(MANIFEST)) $(POLICY_DIR) /etc/firefox 2>/dev/null
 	@echo "Removed. \`firefox\` is plain /usr/bin/firefox again, with its defaults, from the next start."
 
 check: ## Verify the installed policy, JIT lock and sandbox, run the selftest

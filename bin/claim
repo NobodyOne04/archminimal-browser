@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# The files outside its lib folder that this repo owns: install never overwrites anyone else's,
+# uninstall never deletes anyone else's. Nothing is ever moved aside or restored.
+#   claim check MANIFEST DST=SRC...    before install, read-only: each DST must be absent, listed
+#                                      in MANIFEST, or a version of SRC (identical to SRC now or in
+#                                      any commit: an install from before the manifest). Anything
+#                                      else stops the install before it changes anything.
+#   claim record MANIFEST DST...       right after installing each DST: adds it to MANIFEST (kept
+#                                      lines stay, so a changed FIREFOX_DIR still gets uninstalled)
+#   claim release MANIFEST DST=SRC...  on uninstall: remove each DST listed in MANIFEST; with no
+#                                      MANIFEST (an older install), only DSTs that are a version of SRC.
+set -euo pipefail
+cmd=${1:?check|release} manifest=${2:?manifest}
+shift 2
+repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
+die() { echo "claim: $*" >&2; exit 1; }
+# Root reads the history of a checkout a user may own: only this repo (not a parent's), none of
+# the system's or user's git config, and no setting that runs a program.
+g() {
+	GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CEILING_DIRECTORIES=$(dirname -- "$repo") \
+		git --no-pager -C "$repo" -c safe.directory="$repo" -c core.fsmonitor=false -c core.hooksPath=/dev/null \
+		-c log.showSignature=false -c gpg.program=false -c core.pager=cat "$@"
+}
+git_ok() { [[ $(g rev-parse --show-toplevel 2>/dev/null) == "$repo" ]]; }
+
+# Root decides from it what to delete: only a root-owned file nobody else can write is trusted.
+if [[ -e $manifest ]]; then
+	read -r owner mode < <(stat -c '%u %a' -- "$manifest")
+	[[ -f $manifest && ! -L $manifest && $owner == 0 && $((8#$mode & 8#022)) -eq 0 ]] ||
+		die "$manifest is not a root-owned file only root can write; not trusting it"
+fi
+listed() { [[ -f $manifest ]] && grep -qxF -- "$1" "$manifest"; }
+version_of() { # DST SRC: a regular file identical to SRC as it is, or as it was in a commit
+	local dst=$1 src=$2 rel h
+	[[ -f $dst && ! -L $dst ]] || return 1
+	cmp -s -- "$src" "$dst" && return 0
+	[[ $src == "$repo"/* ]] && git_ok || return 1
+	rel=${src#"$repo"/}
+	for h in $(g log --format=%H -- "$rel"); do
+		g show "$h:$rel" 2>/dev/null | cmp -s - "$dst" && return 0
+	done
+	return 1
+}
+
+for pair in "$@"; do # DST=SRC splits at the one =: a path with its own = would be misread
+	[[ $cmd == record || $pair != *=*=* ]] || die "a path contains '=': $pair; nothing changed"
+	[[ $pair == /* ]] || die "not an absolute path: $pair (a relative one means another file elsewhere); nothing changed"
+done
+[[ $manifest == /* ]] || die "not an absolute path: $manifest"
+
+case $cmd in
+check)
+	conflicts=()
+	for pair in "$@"; do
+		dst=${pair%%=*} src=${pair#*=}
+		[[ -d $(dirname -- "$dst") ]] || die "$(dirname -- "$dst") does not exist (wrong FIREFOX_DIR?); nothing changed"
+		# a folder or a link where a file goes: install would write somewhere else, unchecked
+		if [[ -L $dst || (-e $dst && ! -f $dst) ]]; then conflicts+=("$dst"); continue; fi
+		listed "$dst" && continue
+		[[ -e $dst || -L $dst ]] || continue
+		version_of "$dst" "$src" || conflicts+=("$dst")
+	done
+	((${#conflicts[@]} == 0)) || die "not installed by archminimal-browser, so not overwritten: ${conflicts[*]}
+  Move each away (keep a copy if you need it), then run sudo make install again. Nothing changed."
+	# the record must be writable later, or files would get installed without being recorded
+	d=$(dirname -- "$manifest")
+	[[ ! -e $d || (-d $d && ! -L $d) ]] || die "$d is not a folder; nothing changed"
+	[[ ! -e $manifest || -f $manifest ]] || die "$manifest is not a file; nothing changed"
+	;;
+record)
+	umask 077
+	mkdir -p -- "$(dirname -- "$manifest")"
+	for dst in "$@"; do
+		listed "$dst" || printf '%s\n' "$dst" >>"$manifest"
+	done
+	;;
+release)
+	if [[ -f $manifest ]]; then
+		while IFS= read -r p || [[ -n $p ]]; do
+			[[ -z $p ]] || rm -f -- "$p"
+		done <"$manifest"
+		rm -f -- "$manifest"
+	fi
+	# Also any not listed but verifiably ours: an install from before the manifest, or an upgrade
+	# of one that stopped before recording everything.
+	for pair in "$@"; do
+		dst=${pair%%=*} src=${pair#*=}
+		if version_of "$dst" "$src"; then rm -f -- "$dst"; echo "removed $dst (a version of $(basename -- "$src"), not listed)"; fi
+	done
+	;;
+*) echo "usage: claim check|record|release MANIFEST DST[=SRC]..." >&2; exit 2 ;;
+esac
