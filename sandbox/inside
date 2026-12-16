@@ -8,17 +8,28 @@ die() { echo "archminimal-browser: $*" >&2; exit 1; }
 if ! nft -f "$lib/net.nft" || ! nft list table inet archminimal_browser >/dev/null; then
 	die "the network rules did not load; not starting"
 fi
-# The machine's own subnets (read by the wrapper on the host, all interfaces) are the LAN even
-# when they are public addresses, which the fixed ranges in net.nft miss. Each one is added,
-# then looked up again: a subnet that isn't in the set stops the start.
-read -r -a subnets <<<"${ARCHMINIMAL_LOCAL4:-}"
+# The machine's local networks (worked out by the wrapper on the host, one per line in a file)
+# are the LAN even when they are public addresses, which the fixed ranges in net.nft miss. All
+# are added in one go, then looked up again in one go: any that isn't in the set stops the start.
+subnets=()
+[[ -n ${ARCHMINIMAL_LOCAL4_FILE:-} ]] && mapfile -t subnets <"$ARCHMINIMAL_LOCAL4_FILE"
 ((${#subnets[@]})) || die "no local subnets given; not starting"
-for s in "${subnets[@]}"; do
-	if ! nft add element inet archminimal_browser local4 "{ $s }" ||
-		! nft get element inet archminimal_browser local4 "{ $s }" >/dev/null; then
-		die "could not block the local subnet $s; not starting"
-	fi
-done
+# Through stdin, not argv: thousands of prefixes overflow one argument. The check lists the set
+# as JSON (nft get element with thousands crashes nft 1.1) and wants every network in it.
+elements=$(printf '%s, ' "${subnets[@]}")
+if ! nft -f - <<<"add element inet archminimal_browser local4 { ${elements%, } }" ||
+	! nft -j list set inet archminimal_browser local4 | python3 -I -c '
+import ipaddress, json, sys
+want = {ipaddress.ip_network(s, strict=False) for s in open(sys.argv[1]).read().split()}
+have = set()
+for item in json.load(sys.stdin)["nftables"]:
+    for e in item.get("set", {}).get("elem", []):
+        p = e.get("prefix") if isinstance(e, dict) else None
+        have.add(ipaddress.ip_network("%s/%s" % (p["addr"], p["len"]) if p else e))
+sys.exit(0 if want <= have else "not in the set: %s" % " ".join([str(n) for n in sorted(want - have)][:20]))' "$ARCHMINIMAL_LOCAL4_FILE"; then
+	die "could not block the local subnets (${#subnets[@]}); not starting"
+fi
+[[ -n ${ARCHMINIMAL_BROWSER_SELFTEST:-} ]] && echo "blocked local subnets: ${subnets[*]}"
 
 run=$XDG_RUNTIME_DIR
 a=(
@@ -28,7 +39,7 @@ a=(
 	--setenv XDG_RUNTIME_DIR "$run" --setenv WAYLAND_DISPLAY wayland-0 --setenv MOZ_ENABLE_WAYLAND 1
 	--ro-bind /usr /usr --proc /proc --dev /dev --tmpfs /tmp --tmpfs /run
 	--dir "$run" --chmod 0700 "$run" --bind "$ARCHMINIMAL_BROWSER_RT/wayland" "$run/wayland-0"
-	--tmpfs "$HOME" --bind "$HOME/Downloads" "$HOME/Downloads"
+	--tmpfs "$HOME" --bind "$ARCHMINIMAL_BROWSER_DOWNLOADS" "$HOME/Downloads"
 	# The sandbox's profile root at both places Firefox looks: ~/.mozilla (legacy) and
 	# ~/.config/mozilla (XDG, used when ~/.mozilla/firefox doesn't exist). One folder, so
 	# whichever Firefox picks, the profile persists and a second start finds the first.

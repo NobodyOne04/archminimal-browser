@@ -34,6 +34,8 @@ class Marionette:
     def read(self):
         size = b""
         while (c := self.f.read(1)) != b":":
+            if not c:
+                raise ConnectionError("Marionette closed the connection mid-frame")
             size += c
         return json.loads(self.f.read(int(size)))
 

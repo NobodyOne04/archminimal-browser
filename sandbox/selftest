@@ -78,8 +78,8 @@ fi
 # Network: internet yes, local network and host no; IPv4 only.
 # if_inet6: address ifindex prefixlen scope flags name; scope 00 is global. A kernel link-local
 # address may exist; net.nft rejects all IPv6 outside loopback anyway.
-if global6=$(while read -r _ _ _ scope _ name; do [[ $scope == 00 && $name != lo ]] && echo "$name"; done </proc/net/if_inet6 2>/dev/null) &&
-	[[ -n $global6 ]]; then fail "global IPv6 address on $global6"
+global6=$(while read -r _ _ _ scope _ name; do if [[ $scope == 00 && $name != lo ]]; then echo "$name"; fi; done </proc/net/if_inet6 2>/dev/null)
+if [[ -n $global6 ]]; then fail "global IPv6 address on $global6"
 else ok "no global IPv6 (pasta runs IPv4 only)"; fi
 gw=${ARCHMINIMAL_PROBE_GW:-}
 targets=(10.0.0.1 172.16.0.1 192.168.1.1 192.168.64.1 169.254.169.254 100.64.0.1)

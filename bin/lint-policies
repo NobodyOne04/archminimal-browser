@@ -16,6 +16,17 @@ TYPES = {"boolean": bool, "string": str, "number": (int, float), "integer": int,
 def check(value, rule, path, defs, errors):
     if "$ref" in rule:
         rule = {**defs[rule["$ref"].rsplit("/", 1)[1]], **{k: v for k, v in rule.items() if k != "$ref"}}
+    if "anyOf" in rule:
+        tries = []
+        for alt in rule["anyOf"]:
+            errs = []
+            check(value, alt, path, defs, errs)
+            if not errs:
+                break
+            tries += errs
+        else:
+            errors.append(f"{path}: matches none of its alternatives ({'; '.join(tries)})")
+            return
     want = rule.get("type")
     if want:
         kinds = want if isinstance(want, list) else [want]

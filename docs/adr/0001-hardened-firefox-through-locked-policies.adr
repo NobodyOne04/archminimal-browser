@@ -30,7 +30,10 @@ only through one root-owned enterprise policy file, at the "balanced" level (mos
     `OfferToSaveLogins`, `DisableFormHistory`, `AutofillAddressEnabled`, `AutofillCreditCardEnabled`);
     passwords belong in a password manager. Already saved logins are not deleted, only hidden
   - WebRTC exposes no local IP (`media.peerconnection.ice.default_address_only`, `…no_host`), no
-    speculative connections or prefetch (`NetworkPrediction`), no search suggestions
+    speculative connections or prefetch (`NetworkPrediction` covers only DNS prefetch, so
+    `Preferences` also locks `network.http.speculative-parallel-limit` 0, `network.prefetch-next`,
+    `network.preconnect`, `network.early-hints.preconnect.enabled` and the url bar's and bookmarks'
+    `speculativeConnect.enabled` to false), no search suggestions
   - camera, microphone, location and notifications: nothing allowed in advance, asked per site
     (Firefox's default, left as is; pairs with ADR 0012 in archminimal-hypr)
   - extensions: everything blocked except **uBlock Origin**, force-installed from addons.mozilla.org

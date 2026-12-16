@@ -63,24 +63,99 @@ if ! dbus-send --bus="$bus" --dest=org.freedesktop.DBus --type=method_call --pri
 fi
 exec {lock}>&-
 
+# bwrap follows symlinks in a bind source: ~/Downloads -> ~ would hand the sandbox the whole
+# real home, writable. Each source must resolve to a folder of its own name (a Downloads on
+# another disk is fine), never home or above it, never the unsandboxed browser's profile.
+# inside binds the resolved paths checked here, not the names again.
+overlap() { [[ $1 == "$2" || $1/ == "$2"/* || $2/ == "$1"/* ]]; } # same, inside, or around
+real_home=$(realpath -e -- "$HOME") || die "cannot resolve \$HOME"
+declare -A real
+for src in "$HOME/Downloads" "$profile"; do
+	r=$(realpath -e -- "$src") || die "cannot resolve $src"
+	if [[ ${r##*/} != "${src##*/}" || $r == "$real_home" || $real_home/ == "$r"/* || $r == / ]]; then
+		die "$src resolves to $r, which would expose more than that folder; not starting"
+	fi
+	# The roots and their firefox/ (which can be a link of its own to somewhere else); the XDG one
+	# where this user's unsandboxed Firefox looks for it.
+	xdg=${XDG_CONFIG_HOME:-$HOME/.config}/mozilla
+	for unsafe in "$HOME/.mozilla" "$HOME/.mozilla/firefox" "$HOME/.config/mozilla" "$HOME/.config/mozilla/firefox" \
+		"$xdg" "$xdg/firefox"; do
+		u=$(realpath -m -- "$unsafe")
+		overlap "$r" "$u" && die "$src ($r) overlaps the unsandboxed browser's profile $unsafe ($u); not starting"
+	done
+	real[$src]=$r
+done
+export ARCHMINIMAL_BROWSER_DOWNLOADS=${real[$HOME/Downloads]}
+
 ARCHMINIMAL_GID=$(id -g)
 ARCHMINIMAL_USER=$(id -un)
 export ARCHMINIMAL_BROWSER_RT=$rt ARCHMINIMAL_UID=$UID ARCHMINIMAL_GID ARCHMINIMAL_USER
-export ARCHMINIMAL_BROWSER_PROFILE=$profile ARCHMINIMAL_BROWSER_BUS=$busdir/bus
-# Every IPv4 subnet this machine is on (all interfaces: a VPN or second network too), read here
-# because pasta's namespace only sees the outgoing one. Checked: no list, no start.
-addrs=$(ip -4 -o addr show scope global) || die "could not read this machine's addresses; not starting"
-ARCHMINIMAL_LOCAL4=$(python3 -I -c '
-import ipaddress, sys
-nets = set()
-for line in sys.stdin:
-    f = line.split()
-    if "inet" in f:
-        nets.add(str(ipaddress.ip_interface(f[f.index("inet") + 1]).network))
+export ARCHMINIMAL_BROWSER_PROFILE=${real[$profile]} ARCHMINIMAL_BROWSER_BUS=$busdir/bus
+# Every IPv4 network this machine can reach other than through its normal gateway, read here
+# because pasta's namespace only sees the outgoing interface. Checked: no list, no start.
+# - each address's subnet; a point-to-point address (a VPN): itself and the other end's prefix
+# - every gateway a route or nexthop object uses: it can sit outside any subnet
+# - every route's destination (any table) that doesn't go the way the internet goes (a VPN's
+#   company network, even on public addresses). The internet's way is what the kernel picks for
+#   1.1.1.1: its exact next hops, gateway and device (a tunnel without a gateway, like WireGuard:
+#   just its device). The same gateway address on another device is another way. A full-tunnel VPN's
+#   0.0.0.0/1 and 128.0.0.0/1 are the internet itself, so those two exact halves stay open.
+# Overlaps are merged (an nft interval set refuses them). iproute2's JSON (-j), not its text:
+# no guessing which word is a keyword and which a name. The list goes to inside as a file: a
+# VPN's thousands of prefixes would overflow one environment variable.
+addrs=$(ip -j -4 addr show scope global) || die "could not read this machine's addresses; not starting"
+routes=$(ip -j -4 route show table all) || die "could not read this machine's routes; not starting"
+# no nexthop objects without kernel support: then any route naming one stops the start below
+nexthops=$(ip -j nexthop show 2>/dev/null) || nexthops='[]'
+internet=$(ip -j -4 route get 1.1.1.1 2>/dev/null) || internet='[]' # offline: nothing is exempt
+python3 -I -c '
+import ipaddress, json, sys
+net = lambda s: ipaddress.ip_network(s, strict=False)
+nets = []
+data = json.load(sys.stdin)  # all of it on stdin: thousands of routes or addresses overflow one argument
+for link in data["addrs"]:
+    for a in link.get("addr_info", []):
+        if a.get("family") != "inet" or "local" not in a:
+            continue
+        if a.get("address", a["local"]) != a["local"]:  # point-to-point: the prefix belongs to the peer
+            nets += [net(a["local"]), net("%s/%s" % (a["address"], a["prefixlen"]))]
+        else:
+            nets.append(net("%s/%s" % (a["local"], a["prefixlen"])))
 if not nets:
     sys.exit(1)
-print(" ".join(sorted(nets)))' <<<"$addrs") || die "found no IPv4 subnet on this machine (offline?); not starting"
-export ARCHMINIMAL_LOCAL4
+objects = {n["id"]: n for n in data["nexthops"]}
+def hops(route):
+    # Its next hops as (gateway, device) pairs: a multipath route or a nexthop group has several,
+    # a route on a link (no gateway) has (None, device).
+    if "nhid" in route and not route.get("gateway") and not route.get("nexthops"):
+        if route["nhid"] not in objects:
+            sys.exit("a route uses nexthop %s, which ip nexthop does not show" % route["nhid"])
+        route = objects[route["nhid"]]
+    members = route.get("nexthops") or [objects.get(g["id"], {}) for g in route.get("group", [])] or [route]
+    return {(m.get("gateway"), m.get("dev")) for m in members}
+def v4(gateway):
+    try:
+        return [net(ipaddress.IPv4Address(gateway))]
+    except ValueError:
+        return []  # none, or an IPv6 one: all IPv6 is rejected anyway
+for n in data["nexthops"]:
+    nets += [g for h in hops(n) for g in v4(h[0])]
+# The way the internet goes: the exact next hops (gateway and device) the kernel uses for 1.1.1.1.
+internet = hops(data["internet"][0]) if data["internet"] else set()
+halves = {net("0.0.0.0/1"), net("128.0.0.0/1")}
+for r in data["routes"]:
+    hs = hops(r)
+    nets += [g for h in hs for g in v4(h[0])]
+    dst = r.get("dst")
+    if dst in (None, "default") or r.get("type", "unicast") != "unicast":
+        continue
+    d = net(dst)  # an unreadable destination raises: no start
+    if not (hs and hs <= internet) and d not in halves:
+        nets.append(d)
+print("\n".join(map(str, ipaddress.collapse_addresses(nets))))' \
+	< <(printf '{"addrs": %s, "routes": %s, "nexthops": %s, "internet": %s}' "$addrs" "$routes" "$nexthops" "$internet") >"$rt/local4" ||
+	die "could not work out this machine's local networks (offline?); not starting"
+export ARCHMINIMAL_LOCAL4_FILE=$rt/local4
 
 # The selftest checks the old gateway is unreachable from inside.
 ARCHMINIMAL_PROBE_GW=$(ip -4 route show default 2>/dev/null | awk '{print $3; exit}') || true

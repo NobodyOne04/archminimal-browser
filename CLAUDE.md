@@ -19,7 +19,18 @@ Hardened Firefox for the archminimal Arch Linux ARM (aarch64) VM. Decisions: `do
 - `autoconfig/`: JIT and WebAssembly locked off (ADR 0003), installed into `$(FIREFOX_DIR)` (default
   `/usr/lib/firefox`); `bin/lint-autoconfig` allows only `lockPref("javascript.options.*", false)` there;
   `test/jit-probe` asks a real Firefox over Marionette.
-- `check.sh`: policy and sandbox installed, identical, root-owned; `firefox` resolves to the wrapper.
+- `bin/claim`: install stops if a file it would write outside `$(LIB)` exists and isn't ours (not in
+  `/var/lib/archminimal-browser/installed-files`, root 600, and not identical to any git version of its
+  source), or is a folder or link; paths must be absolute. Each file is recorded right after it is
+  installed (`install -T`); uninstall removes those and any other verifiably ours. Nothing is ever
+  moved aside. Order: policy and autoconfig first, then the wrapper, so no browser starts unlocked.
+  As root, `bin/claim` runs git locked to this repo (no global config, nothing that runs a program).
+  A new installed file outside `$(LIB)` goes into `CLAIMS` in the Makefile as a quoted `'DST=SRC'`,
+  plus its own `install -T … && bin/claim record`. The new sandbox is built in
+  `$(LIB).new` and swapped in with its wrapper only after the claim check; `$(LIB)`, `.new` and
+  `.old` are this project's own names. Existing folders keep their mode (only missing ones are made).
+- `check.sh`: policy and sandbox installed, identical, root-owned; users can reach the launcher and
+  wrapper; `firefox` resolves to the wrapper.
 - `sandbox/`: the strict sandbox (ADR 0002). `archminimal-browser` (→ `/usr/local/bin/firefox`) starts
   the browsers' private D-Bus (`bus.conf`) and pasta; `inside` loads `net.nft`, then `wl-sandbox-socket` gets a security-context
   Wayland socket and execs bwrap; `selftest` probes the walls from inside; `gen-seccomp` and
