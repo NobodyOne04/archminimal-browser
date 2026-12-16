@@ -5,15 +5,19 @@ set -euo pipefail
 lib=$(dirname "$(readlink -f "$0")")
 die() { echo "archminimal-browser: $*" >&2; exit 1; }
 
-# pasta copied the host's addresses: its own subnets are the LAN even when they are public
-# addresses, which the fixed ranges in net.nft would miss.
-mapfile -t subnets < <(ip -4 -o addr show scope global | while read -r _ _ _ cidr _; do echo "$cidr"; done |
-	python3 -I -c 'import ipaddress, sys; [print(ipaddress.ip_interface(l.strip()).network) for l in sys.stdin if l.strip()]')
 if ! nft -f "$lib/net.nft" || ! nft list table inet archminimal_browser >/dev/null; then
 	die "the network rules did not load; not starting"
 fi
+# The machine's own subnets (read by the wrapper on the host, all interfaces) are the LAN even
+# when they are public addresses, which the fixed ranges in net.nft miss. Each one is added,
+# then looked up again: a subnet that isn't in the set stops the start.
+read -r -a subnets <<<"${ARCHMINIMAL_LOCAL4:-}"
+((${#subnets[@]})) || die "no local subnets given; not starting"
 for s in "${subnets[@]}"; do
-	nft add element inet archminimal_browser local4 "{ $s }" || die "could not block the local subnet $s; not starting"
+	if ! nft add element inet archminimal_browser local4 "{ $s }" ||
+		! nft get element inet archminimal_browser local4 "{ $s }" >/dev/null; then
+		die "could not block the local subnet $s; not starting"
+	fi
 done
 
 run=$XDG_RUNTIME_DIR

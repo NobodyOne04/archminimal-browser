@@ -94,6 +94,13 @@ if [ -e /home/tester/.mozilla/firefox ] || [ -e /home/tester/.config/mozilla/fir
 	bad "the sandbox wrote to the real ~/.mozilla or ~/.config/mozilla"
 else echo "ok: the real ~/.mozilla and ~/.config/mozilla stay untouched"; fi
 
+step "the browser must not start without its list of local subnets"
+out=$(timeout 60 su tester -c 'ARCHMINIMAL_LOCAL4= pasta --config-net --quiet --ipv4-only -- /usr/local/lib/archminimal-browser/inside' 2>&1)
+if grep -q 'no local subnets given; not starting' <<<"$out"; then echo "ok: fails closed"; else echo "$out"; bad "started without local subnets"; fi
+out=$(timeout 60 su tester -c 'ARCHMINIMAL_LOCAL4=not-a-subnet pasta --config-net --quiet --ipv4-only -- /usr/local/lib/archminimal-browser/inside' 2>&1)
+if grep -q 'could not block the local subnet not-a-subnet; not starting' <<<"$out"; then echo "ok: a bad subnet fails closed"
+else echo "$out"; bad "started with a bad subnet"; fi
+
 step "make uninstall leaves nothing behind"
 make uninstall >/dev/null 2>&1
 left=$(ls -d /usr/local/bin/firefox /usr/local/lib/archminimal-browser /usr/local/share/applications/firefox.desktop /etc/firefox 2>/dev/null)
