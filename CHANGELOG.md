@@ -11,3 +11,6 @@
 - JavaScript without the JIT compilers and WebAssembly, locked through autoconfig, with lint and a probe of the real browser
 - Strict sandbox around Firefox: only profile and Downloads, internet without the LAN, sandboxed Wayland, no sound, seccomp, and a selftest
 - Hardened Firefox through one locked policy file, with schema lint and a live check
+
+### Changed
+- Every target run as root, and `make deps`, stop on a checkout anyone but root could change (archminimal-setup ADR-0013); the container test installs from a root-owned copy

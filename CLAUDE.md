@@ -38,6 +38,9 @@ Hardened Firefox for the archminimal Arch Linux ARM (aarch64) VM. Decisions: `do
 - `docs/adr/`: decision records (`NNNN-*.adr`, index `README.md`).
 
 ## Conventions
+- Root runs code only from a root-owned checkout (archminimal-setup ADR-0013): as root every target stops
+  on a checkout (or a folder above it) anyone else could change, or that has a symlink; a target that calls
+  `sudo` as the user goes into `SUDO_TARGETS`. CI runs as a normal user, so it isn't affected.
 - Firefox comes from the official, signed Arch Linux ARM package only; nothing installed from outside pacman
   without an ADR.
 - Pairs with `archminimal-security` (system DNS over TLS, firewall, user namespaces kept on for Firefox's

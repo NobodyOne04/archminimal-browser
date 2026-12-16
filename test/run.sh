@@ -6,10 +6,22 @@ fails=0
 step() { printf '\n=== %s\n' "$1"; }
 bad()  { echo "TEST FAIL: $1"; fails=$((fails + 1)); }
 
-cp -r /src /home/tester/repo && chown -R tester /home/tester/repo && cd /home/tester/repo || exit 1
+# root-owned, like setup's checkouts (archminimal-setup ADR-0013): install refuses anything else
+repo=/opt/archminimal/archminimal-browser
+mkdir -p /opt/archminimal && cp -r /src "$repo" && chown -R root:root "$repo" && chmod -R u=rwX,go=rX "$repo" && cd "$repo" || exit 1
 export FIREFOX_DIR=/usr/lib/firefox-esr # Debian's Firefox folder (Arch: /usr/lib/firefox)
 # Debian's entry is firefox-esr.desktop; install expects Arch's name.
 sed 's|firefox-esr|firefox|g' /usr/share/applications/firefox-esr.desktop >/usr/share/applications/firefox.desktop
+
+step "install refuses a checkout a user can change, before anything runs"
+cp -r /src /home/tester/repo && chown -R tester /home/tester/repo
+out=$(make -C /home/tester/repo install 2>&1)
+if grep -q '/home/tester/repo is not root-owned' <<<"$out" && [ ! -e /usr/local/bin/firefox ]; then echo "ok: refused"
+else echo "$out"; bad "install ran from a user-owned checkout"; fi
+chown -R root:root /home/tester/repo && chmod -R go-w /home/tester/repo
+out=$(make -C /home/tester/repo install 2>&1)
+if grep -q '/home/tester is not root-owned' <<<"$out"; then echo "ok: a user-owned folder above it is refused too"
+else echo "$out"; bad "install ran below a user-owned folder"; fi
 
 step "lint rejects broken files"
 t=$(mktemp -d)
@@ -77,7 +89,7 @@ WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman sway -c /dev
 for _ in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/wayland-1" ] && break; sleep 0.1; done
 export WAYLAND_DISPLAY=wayland-1
 case $1 in
-check) cd ~/repo && make check ;;
+check) cd /opt/archminimal/archminimal-browser && make check ;;
 firefox) timeout 90 firefox --headless --screenshot "$HOME/Downloads/shot.png" https://example.org >/tmp/ff.log 2>&1
 	[ -s "$HOME/Downloads/shot.png" ] ;;
 outside) bash /usr/local/lib/archminimal-browser/selftest ;;
@@ -247,7 +259,7 @@ if cmp -s /tmp/admin-firefox /root/kept/firefox && cmp -s /tmp/admin-policies.js
 else bad "the administrator's moved files changed"; fi
 
 step "an install from before installed-files (cdde946) is recognised as ours"
-g() { git -C /home/tester/repo -c safe.directory='*' "$@"; }
+g() { git -C "$repo" -c safe.directory='*' "$@"; }
 old_install() {
 	mkdir -p /etc/firefox/policies /usr/local/share/applications /usr/local/lib/archminimal-browser
 	g show cdde946:sandbox/archminimal-browser >/usr/local/bin/firefox && chmod 755 /usr/local/bin/firefox
