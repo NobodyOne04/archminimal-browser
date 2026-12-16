@@ -36,6 +36,38 @@ PYTHON        := bin/lint-policies bin/lint-autoconfig test/jit-probe sandbox/wl
 
 .PHONY: help deps install uninstall check lint test-container
 
+SUDO_TARGETS := deps
+# Root runs code only from a root-owned checkout (archminimal-setup ADR-0013). As root every
+# target (lint and help run this checkout's code too), and as the user the ones that call sudo,
+# however make reaches them, stop before anything runs unless this checkout and each folder above
+# it are root's alone, and every makefile read comes from it. Fails closed: only an exact "ok"
+# passes (a make error, so `make -i` can't skip it), only a valid non-root `id` skips the check as
+# root, a failed `find` counts as a match. The path comes from
+# `pwd -P`, never from make's text, and keeps a trailing newline ("x" guards it). No symlinks:
+# none are committed, and one could lead root to a file a user owns.
+CHECKOUT_SH = d=$$(pwd -P && echo x) && d=$${d%?x} && [ -n "$$d" ] && [ -z "$${d%%/*}" ] || { echo "(no-path)"; exit 0; }; \
+	bad=$$({ find "$$d" \( -type l -o ! -user root -o -perm /022 \) -print -quit || echo "(find-failed)"; \
+	while [ "$$d" != / ]; do d=$$(dirname -- "$$d" && echo x) && d=$${d%?x} && [ -n "$$d" ] && [ -z "$${d%%/*}" ] || { echo "(no-parent)"; break; }; \
+	find "$$d" -maxdepth 0 \( ! -user root -o -perm /022 \) -print || echo "(find-failed)"; done; } 2>&1); \
+	if [ -z "$$bad" ]; then echo ok; else echo "$$bad"; fi
+CHECKOUT_MSG = is not root-owned, is writable by others or is a link, or a makefile from outside it was read: root runs code only from a root-owned checkout (archminimal-setup ADR-0013). Use the one in /opt/archminimal, or make -C /opt/archminimal/archminimal-setup try REPO=<repo> BRANCH=<branch> for a branch
+# a makefile from outside this tree (make -f, MAKEFILES) is one more "bad" word
+CHECKOUT_MK = $(if $(filter-out $(realpath $(CURDIR))/%,$(realpath $(MAKEFILE_LIST))),(outside-makefile))
+# ok only if the check printed exactly "ok"
+checkout_ok = $(and $(filter ok,$(1)),$(if $(filter-out ok,$(1)),,y))
+ifneq ($(shell u=$$(id -u 2>/dev/null) && [ "$$u" -gt 0 ] 2>/dev/null && echo user),user)
+CHECKOUT := $(shell $(CHECKOUT_SH)) $(CHECKOUT_MK)
+ifeq ($(call checkout_ok,$(CHECKOUT)),)
+$(error $(or $(firstword $(CHECKOUT)),this checkout) $(CHECKOUT_MSG))
+endif
+endif
+ifneq ($(strip $(SUDO_TARGETS)),)
+.PHONY: checkout-guard
+$(SUDO_TARGETS): checkout-guard
+checkout-guard:
+	$(eval CHECKOUT := $(shell $(CHECKOUT_SH)) $(CHECKOUT_MK))$(if $(call checkout_ok,$(CHECKOUT)),@:,$(error $(or $(firstword $(CHECKOUT)),this checkout) $(CHECKOUT_MSG)))
+endif
+
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"} /^[a-zA-Z_-]+:.*##/ {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
