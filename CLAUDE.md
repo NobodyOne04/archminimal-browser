@@ -57,5 +57,5 @@ Hardened Firefox for the archminimal Arch Linux ARM (aarch64) VM. Decisions: `do
   or autoconfig for what the policy can't set (ADR 0003: its `Preferences` allow-list has no `javascript.`).
 - A new policy must pass `make lint`; when Arch ships a new Firefox major, refresh the schema copy and
   `SCHEMA` in the Makefile, then lint again.
-- Changes go through `github-flow` (squash only). The repo is private on the free plan, so `main` has no
-  ruleset: nothing enforces PR-only, only the workflow does.
+- Changes go through `github-flow` (squash only). The repo is public; its "protect main" ruleset makes `main`
+  PR-only, squash-only, with no force-push or deletion.
