@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Fixed
+- The root-owned checkout guard no longer lets through a makefile from outside the checkout whose path has a space (`make -f`)
 - Codex review: bind sources resolved first, VPN peers and gateways blocked, overlaps merged, install refuses files it didn't install, explicit modes, speculative connections off, stricter checks and lint
 - Sandbox: the machine's own subnets are read on the host (all interfaces) and checked; no list or a bad one stops the start
 - Sandbox: a private D-Bus instead of the filtered session bus, its own profile root (bound where Firefox looks, so it persists), IPv4 only and the host's own subnets blocked

@@ -51,8 +51,9 @@ CHECKOUT_SH = d=$$(pwd -P && echo x) && d=$${d%?x} && [ -n "$$d" ] && [ -z "$${d
 	find "$$d" -maxdepth 0 \( ! -user root -o -perm /022 \) -print || echo "(find-failed)"; done; } 2>&1); \
 	if [ -z "$$bad" ]; then echo ok; else echo "$$bad"; fi
 CHECKOUT_MSG = is not root-owned, is writable by others or is a link, or a makefile from outside it was read: root runs code only from a root-owned checkout (archminimal-setup ADR-0013). Use the one in /opt/archminimal, or make -C /opt/archminimal/archminimal-setup try REPO=<repo> BRANCH=<branch> for a branch
-# a makefile from outside this tree (make -f, MAKEFILES) is one more "bad" word
-CHECKOUT_MK = $(if $(filter-out $(realpath $(CURDIR))/%,$(realpath $(MAKEFILE_LIST))),(outside-makefile))
+# a makefile from outside this tree (make -f, MAKEFILES) is one more "bad" word; make splits a
+# path with a space into words, so a word that doesn't resolve counts as outside too
+CHECKOUT_MK = $(if $(or $(filter-out $(realpath $(CURDIR))/%,$(realpath $(MAKEFILE_LIST)) $(abspath $(MAKEFILE_LIST))),$(filter-out $(words $(MAKEFILE_LIST)),$(words $(realpath $(MAKEFILE_LIST))))),(outside-makefile))
 # ok only if the check printed exactly "ok"
 checkout_ok = $(and $(filter ok,$(1)),$(if $(filter-out ok,$(1)),,y))
 ifneq ($(shell u=$$(id -u 2>/dev/null) && [ "$$u" -gt 0 ] 2>/dev/null && echo user),user)
