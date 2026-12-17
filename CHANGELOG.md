@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changed
+- The repo is public, and `main` is protected (PR-only, squash-only)
+
 ### Fixed
 - The root-owned checkout guard no longer lets through a makefile from outside the checkout whose path has a space (`make -f`)
 - Codex review: bind sources resolved first, VPN peers and gateways blocked, overlaps merged, install refuses files it didn't install, explicit modes, speculative connections off, stricter checks and lint
